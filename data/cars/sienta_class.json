@@ -26,7 +26,7 @@
   ],
   "eye_point_m": {
     "eye_forward_from_rear_axle_m": 1.55,
-    "eye_height_m": 1.28,
+    "eye_height_m": 1.34,
     "eye_lateral_m": 0.38
   },
   "id": "sienta_class",

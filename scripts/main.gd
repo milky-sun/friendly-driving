@@ -20,7 +20,7 @@ var indicator_lamps: Dictionary = {}
 var brake_lamps: Array[MeshInstance3D] = []
 
 var head_yaw: float = 0.0    # + = look left, human neck range
-var head_pitch: float = deg_to_rad(-4.0)  # + = look up; slight down-gaze default
+var head_pitch: float = deg_to_rad(-8.0)  # + = look up; slight down-gaze default so dash edge + bonnet sit low in frame
 var viewing_distance_m: float
 var display_height_m: float
 
@@ -110,11 +110,19 @@ func _ready() -> void:
 		assist_path = true
 		hold_demo_steering = true
 	if "--look-down" in OS.get_cmdline_user_args():
-		head_pitch = deg_to_rad(-24.0)
+		head_pitch = deg_to_rad(-30.0)
 	if "--look-left" in OS.get_cmdline_user_args():
-		head_yaw = deg_to_rad(55.0)
+		head_yaw = deg_to_rad(45.0)
+	if "--look-left-down" in OS.get_cmdline_user_args():
+		head_yaw = deg_to_rad(85.0)
+		head_pitch = deg_to_rad(-32.0)
 	if "--look-right" in OS.get_cmdline_user_args():
 		head_yaw = deg_to_rad(-40.0)
+	if "--look-back" in OS.get_cmdline_user_args():
+		head_yaw = deg_to_rad(-165.0)
+		head_pitch = deg_to_rad(0.0)
+	if "--no-help" in OS.get_cmdline_user_args():
+		show_help = false
 	if "--calib" in OS.get_cmdline_user_args():
 		show_calib = true
 	if "--drive-test" in OS.get_cmdline_user_args():
@@ -148,6 +156,16 @@ func box(parent: Node, pos: Vector3, size: Vector3, material: Material, rot: Vec
 	mi.rotation = rot
 	parent.add_child(mi)
 	return mi
+
+# Panel spanning two (forward, height) points at lateral x. Rotation sign:
+# Godot -Z is forward, so a nose lower than the cowl needs negative rotation.x.
+func sloped_panel(parent: Node, x: float, width: float, thickness: float,
+		fwd_a: float, y_a: float, fwd_b: float, y_b: float, material: Material) -> MeshInstance3D:
+	var df: float = fwd_b - fwd_a
+	var dy: float = y_b - y_a
+	var len: float = sqrt(df * df + dy * dy)
+	return box(parent, local_pos(x, (y_a + y_b) * 0.5, (fwd_a + fwd_b) * 0.5),
+		Vector3(width, thickness, len), material, Vector3(atan2(dy, df), 0, 0))
 
 func cylinder(parent: Node, pos: Vector3, radius: float, height: float, material: Material, rot: Vector3 = Vector3.ZERO, top_radius: float = -1.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
@@ -263,6 +281,7 @@ func _build_car() -> Node3D:
 	var interior := mat(Color(0.32, 0.33, 0.36), 0.95)
 	var trim := mat(Color(0.62, 0.6, 0.56), 0.95)  # pillar / headliner trim, light like a real cabin
 	var dash_mat := mat(Color(0.2, 0.2, 0.22), 0.9)
+	var seat_mat := mat(Color(0.45, 0.47, 0.52), 0.98)  # lighter fabric so seats read against trim
 	var glass := StandardMaterial3D.new()
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass.albedo_color = Color(0.6, 0.8, 0.9, 0.16)
@@ -272,16 +291,32 @@ func _build_car() -> Node3D:
 	# Lower body: full length/width silhouette, top at beltline ~0.98 m, but the
 	# cabin is hollow (floor + door panels) so the interior reads correctly.
 	var front_clip_len: float = front_bumper - 2.35
-	box(car, local_pos(0, 0.58, 2.35 + front_clip_len * 0.5), Vector3(width, 0.8, front_clip_len), body_mat)
+	box(car, local_pos(0, 0.5, 2.35 + front_clip_len * 0.5), Vector3(width, 0.72, front_clip_len), body_mat)
 	var rear_clip_len: float = -0.35 + rear_over
 	box(car, local_pos(0, 0.58, -rear_over + rear_clip_len * 0.5), Vector3(width, 0.8, rear_clip_len), body_mat)
 	for side in [-1.0, 1.0]:
 		box(car, local_pos(side * (width * 0.5 - 0.04), 0.58, 1.0), Vector3(0.08, 0.8, 2.7), body_mat)
+		# Interior door trim + armrest + pull handle, both sides.
+		box(car, local_pos(side * (width * 0.5 - 0.1), 0.72, 1.35), Vector3(0.04, 0.52, 1.15), interior)
+		box(car, local_pos(side * (width * 0.5 - 0.14), 0.78, 1.3), Vector3(0.07, 0.06, 0.55), dash_mat)
+		box(car, local_pos(side * (width * 0.5 - 0.12), 0.92, 1.72), Vector3(0.04, 0.04, 0.22), dark)
 	box(car, local_pos(0, 0.42, 1.0), Vector3(width * 0.92, 0.08, 2.7), interior)
-	# Bonnet: sloped panel from windshield base down to the nose (estimate shape).
-	var bonnet_len: float = front_bumper - 2.35
-	box(car, local_pos(0, 0.97, 2.35 + bonnet_len * 0.5), Vector3(width * 0.92, 0.06, bonnet_len + 0.25),
-		body_mat, Vector3(deg_to_rad(7.0), 0, 0))
+	# Bonnet (estimate shape, Sienta-class tall minivan): short and sloping down
+	# from the cowl (fwd 2.42, y 1.02) to a low nose (fwd 3.50, y 0.85), in two
+	# segments so the leading edge drops away. Eye at y 1.34 sees the nose edge
+	# ~14 deg below horizontal, i.e. low in the calibrated forward view.
+	# NOTE: slope sign matters - with Godot -Z forward, nose-down is negative
+	# rotation.x (see sloped_panel). The previous +7 deg panel rose to the nose.
+	sloped_panel(car, 0, width * 0.88, 0.05, 2.40, 1.03, 3.02, 0.96, body_mat)
+	sloped_panel(car, 0, width * 0.84, 0.05, 3.02, 0.96, 3.50, 0.85, body_mat)
+	# Fender shoulders either side of the bonnet, slightly lower than its centre.
+	for side in [-1.0, 1.0]:
+		sloped_panel(car, side * (width * 0.5 - 0.09), 0.18, 0.05, 2.40, 0.99, 3.45, 0.83, body_mat)
+	# Cowl panel + parked wipers at the windshield base.
+	box(car, local_pos(0, 1.0, 2.38), Vector3(width * 0.9, 0.05, 0.16), dark)
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * 0.38, 1.015, 2.36), Vector3(0.55, 0.012, 0.025), dark,
+			Vector3(0, deg_to_rad(side * 6.0), 0))
 	# Cabin: roof slab, pillars, door tops, rear panel. No solid box: the eye is inside.
 	var cabin_front: float = 2.35
 	var cabin_rear: float = -0.35
@@ -319,23 +354,51 @@ func _build_car() -> Node3D:
 	for side in [-1.0, 1.0]:
 		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, cabin_centre),
 			Vector3(0.02, 0.62, cabin_len * 0.92), glass)
-	# Dashboard, centre console, seats (simple), rear bench back.
-	# Two-tier dashboard: lower main body + shallower top pad, so it is not one black slab.
-	box(car, local_pos(0, 0.88, 2.24), Vector3(width * 0.92, 0.34, 0.34), dash_mat)
-	box(car, local_pos(0, 1.03, 2.3), Vector3(width * 0.92, 0.07, 0.42), interior)
-	# Instrument cluster hood in front of the driver + centre display.
-	box(car, local_pos(eye_x_hint(car_data), 1.06, 2.2), Vector3(0.34, 0.07, 0.16), dash_mat)
-	box(car, local_pos(eye_x_hint(car_data), 1.02, 2.12), Vector3(0.3, 0.13, 0.02), unshaded(Color(0.1, 0.2, 0.3)))
-	box(car, local_pos(0, 1.12, 2.18), Vector3(0.3, 0.19, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
-	box(car, local_pos(0, 0.68, 1.62), Vector3(0.34, 0.44, 0.85), interior)
+	# Dashboard: sloped top pad (cowl y 1.00 down to y 0.93 toward the cabin),
+	# recessed lower body, passenger shelf, vents strip, angled centre stack.
+	# Top edge sits ~20 deg below the eye's horizontal, so forward view shows
+	# only its edge; looking down reveals the shaping instead of a box face.
+	sloped_panel(car, 0, width * 0.9, 0.05, 2.42, 1.0, 2.04, 0.93, dash_mat)
+	box(car, local_pos(0, 0.78, 2.2), Vector3(width * 0.9, 0.3, 0.3), dash_mat)
+	box(car, local_pos(-0.42, 0.9, 2.06), Vector3(0.62, 0.04, 0.2), interior)  # passenger shelf
+	box(car, local_pos(0, 0.9, 2.05), Vector3(width * 0.86, 0.05, 0.03), dark)  # vents strip
+	# Cabin-face detail so the dash is not a blank slab when looking left/down:
+	# glovebox door (passenger side), trim strip, knee bolster shadow gap.
+	box(car, local_pos(-0.42, 0.74, 2.04), Vector3(0.62, 0.3, 0.02), interior)
+	box(car, local_pos(-0.42, 0.86, 2.03), Vector3(0.3, 0.03, 0.02), dark)
+	box(car, local_pos(0, 0.84, 2.04), Vector3(width * 0.86, 0.035, 0.02), trim)
+	box(car, local_pos(0.42, 0.72, 2.04), Vector3(0.55, 0.26, 0.02), dash_mat)
+	# Instrument cluster: small hood + display face, in front of the driver.
+	sloped_panel(car, eye_x_hint(car_data), 0.36, 0.04, 2.3, 1.03, 2.12, 0.99, dash_mat)
+	box(car, local_pos(eye_x_hint(car_data), 0.97, 2.1), Vector3(0.3, 0.12, 0.02),
+		unshaded(Color(0.1, 0.2, 0.3)), Vector3(deg_to_rad(12.0), 0, 0))
+	# Centre stack: display on a stalk + angled control panel below it.
+	box(car, local_pos(0, 1.06, 2.16), Vector3(0.3, 0.18, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
+	box(car, local_pos(0, 0.88, 2.08), Vector3(0.34, 0.22, 0.04), interior,
+		Vector3(deg_to_rad(18.0), 0, 0))
+	box(car, local_pos(0, 0.6, 1.42), Vector3(0.3, 0.32, 0.72), interior)  # console top y 0.76, below cushion sightline
 	var eye: Dictionary = car_data["eye_point_m"]
 	var eye_x: float = float(eye["eye_lateral_m"])
 	var eye_fwd: float = float(eye["eye_forward_from_rear_axle_m"])
 	for seat_x in [eye_x, -eye_x]:
-		box(car, local_pos(seat_x, 0.62, eye_fwd - 0.28), Vector3(0.56, 0.16, 0.55), interior)
-		box(car, local_pos(seat_x, 1.0, eye_fwd - 0.58), Vector3(0.56, 0.78, 0.16),
-			interior, Vector3(deg_to_rad(10.0), 0, 0))
-	box(car, local_pos(0, 0.82, 0.05), Vector3(width * 0.85, 0.48, 0.18), interior)
+		box(car, local_pos(seat_x, 0.62, eye_fwd - 0.28), Vector3(0.56, 0.16, 0.55), seat_mat)
+		box(car, local_pos(seat_x, 0.97, eye_fwd - 0.58), Vector3(0.54, 0.7, 0.16),
+			seat_mat, Vector3(deg_to_rad(10.0), 0, 0))
+		# Headrest on posts - visible in the rear-view mirror and look-back.
+		box(car, local_pos(seat_x, 1.42, eye_fwd - 0.66), Vector3(0.26, 0.18, 0.1), seat_mat)
+	# Rear bench + three headrests + parcel shelf, so reversing look-back sees
+	# seat backs/headrests framed by the rear glass instead of empty space.
+	box(car, local_pos(0, 0.82, 0.05), Vector3(width * 0.85, 0.48, 0.18), seat_mat)
+	box(car, local_pos(0, 0.6, 0.32), Vector3(width * 0.85, 0.14, 0.45), seat_mat)
+	for hx in [-0.45, 0.0, 0.45]:
+		box(car, local_pos(hx, 1.16, 0.0), Vector3(0.24, 0.16, 0.09), seat_mat)
+	box(car, local_pos(0, 0.98, -0.2), Vector3(width * 0.86, 0.04, 0.3), interior)
+	# Rear window frame: header, sill and thick D-pillars around the rear glass.
+	box(car, local_pos(0, 1.56, cabin_rear + 0.02), Vector3(width * 0.92, 0.14, 0.07), trim)
+	box(car, local_pos(0, 1.0, cabin_rear + 0.02), Vector3(width * 0.92, 0.08, 0.07), trim)
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * (width * 0.5 - 0.07), 1.3, cabin_rear + 0.02),
+			Vector3(0.14, 0.66, 0.07), trim)
 	# Steering wheel (right-hand drive), torus + spokes, tilts toward driver.
 	steering_wheel_node = Node3D.new()
 	steering_wheel_node.position = local_pos(eye_x, 0.98, eye_fwd + 0.46)
@@ -647,7 +710,8 @@ func _input(event: InputEvent) -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		# Mouse = head-look. Human neck range, not a free camera.
-		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-115.0), deg_to_rad(115.0))
+		# Right side allows torso twist for the reversing look-back.
+		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-165.0), deg_to_rad(115.0))
 		head_pitch = clampf(head_pitch - event.relative.y * 0.0022, deg_to_rad(-38.0), deg_to_rad(28.0))
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -678,7 +742,7 @@ func _input(event: InputEvent) -> void:
 			KEY_T:
 				model.reset()
 				head_yaw = 0.0
-				head_pitch = deg_to_rad(-4.0)
+				head_pitch = deg_to_rad(-8.0)
 			KEY_V:
 				var dyn: Dictionary = car_data["dynamics"]
 				var wet: bool = model.surface_mu > float(dyn["mu_wet_asphalt"]) + 0.01
@@ -737,13 +801,15 @@ func _process(delta: float) -> void:
 	if pending_drive_shot != "":
 		var img: Image = get_viewport().get_texture().get_image()
 		var path: String = "res://screenshots/drive/" + pending_drive_shot + ".png"
-		img.save_png(ProjectSettings.globalize_path(path))
+		if img != null:  # headless dummy renderer returns null
+			img.save_png(ProjectSettings.globalize_path(path))
 		print("DRIVE screenshot saved: ", path, " gear=", model.gear(),
 			" speed_kmh=", snappedf(model.speed * 3.6, 0.1))
 		pending_drive_shot = ""
 	if screenshot_path != "" and frame_count == 14:
 		var img: Image = get_viewport().get_texture().get_image()
-		img.save_png(screenshot_path)
+		if img != null:
+			img.save_png(screenshot_path)
 		print("screenshot saved: ", screenshot_path)
 		print("camera pos ", driver_camera.global_position, " wheel pos ", steering_wheel_node.global_position)
 		get_tree().quit(0)
@@ -769,6 +835,11 @@ func _update_camera() -> void:
 	var neck_local: Vector3 = eye_local + Vector3(0, -0.08, 0.12)
 	var head_basis := Basis(Vector3.UP, head_yaw) * Basis(Vector3.RIGHT, head_pitch)
 	var eye_offset: Vector3 = head_basis * (eye_local - neck_local)
+	# Torso twist when looking far right (reversing): shoulders rotate, so the
+	# head moves toward the cabin centre and slightly forward, clearing the
+	# driver's own seat back/headrest as in a real car.
+	var twist: float = clampf((-head_yaw - deg_to_rad(80.0)) / deg_to_rad(70.0), 0.0, 1.0)
+	eye_offset += Vector3(-0.35 * twist, 0.02 * twist, -0.15 * twist)
 	var eye_world: Vector3 = car_node.global_transform * (neck_local + eye_offset)
 	var look_dir: Vector3 = (car_node.global_transform.basis * head_basis * Vector3(0, 0, -1)).normalized()
 	var up: Vector3 = (car_node.global_transform.basis * head_basis * Vector3.UP).normalized()
