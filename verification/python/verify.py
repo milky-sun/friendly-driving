@@ -98,7 +98,58 @@ for kmh in (20, 30, 40, 60):
     v = kmh / 3.6
     dist = v * 1.0 + v * v / (2 * BRAKE)
     print(f"braking from {kmh} km/h (1 s reaction): {dist:.2f} m")
-check("braking 40 km/h", (40 / 3.6) + (40 / 3.6) ** 2 / (2 * BRAKE), 21.40, 0.05)
+# Brake system capability capped by friction limit mu*g.
+dyn = CAR["dynamics"]
+G = 9.80665
+decel_dry = min(BRAKE, dyn["mu_dry_asphalt"] * G)
+decel_wet = min(BRAKE, dyn["mu_wet_asphalt"] * G)
+print(f"max brake decel dry: {decel_dry:.2f} m/s2, wet: {decel_wet:.2f} m/s2")
+check("brake decel dry", decel_dry, 7.50, 0.01)
+check("brake decel wet", decel_wet, 5.39, 0.01)
+check("braking 40 km/h dry", (40 / 3.6) + (40 / 3.6) ** 2 / (2 * decel_dry), 19.34, 0.05)
+wet40 = (40 / 3.6) + (40 / 3.6) ** 2 / (2 * decel_wet)
+print(f"braking from 40 km/h wet (1 s reaction): {wet40:.2f} m")
+check("braking 40 km/h wet", wet40, 22.56, 0.05)
+print(f"max lateral accel dry: {dyn['mu_dry_asphalt']*G:.2f} m/s2, wet: {dyn['mu_wet_asphalt']*G:.2f} m/s2")
+# Ackermann at full lock: inner wheel steers more than outer.
+track = d["track_m"]
+inner = math.degrees(math.atan(L / (r_min - track / 2)))
+outer = math.degrees(math.atan(L / (r_min + track / 2)))
+print(f"Ackermann full lock: inner {inner:.1f} deg, outer {outer:.1f} deg")
+check("ackermann inner", inner, 40.8, 0.2)
+check("ackermann outer", outer, 30.5, 0.2)
+# Load transfer under 0.5g braking: delta Fz = m*a*h/L.
+m = dyn["mass_kg"]; h = dyn["cg_height_m"]
+transfer = m * 0.5 * G * h / L
+print(f"load transfer at 0.5g braking: {transfer:.0f} N to front axle")
+check("load transfer 0.5g", transfer, 1373, 5)
+fz_front_static = m * G * dyn["front_weight_fraction"]
+print(f"static front axle load: {fz_front_static:.0f} N ({dyn['front_weight_fraction']*100:.0f}%)")
+# Rolling resistance + traction-limited accel (front-wheel drive).
+rr_decel = dyn["rolling_resistance_coeff"] * G
+print(f"rolling resistance decel: {rr_decel:.3f} m/s2")
+check("rolling resistance decel", rr_decel, 0.108, 0.002)
+traction_accel = dyn["mu_dry_asphalt"] * fz_front_static / m
+print(f"traction-limited accel dry (static front load): {traction_accel:.2f} m/s2")
+check("traction accel dry", traction_accel, 4.83, 0.02)
+traction_wet = dyn["mu_wet_asphalt"] * fz_front_static / m
+print(f"traction-limited accel wet: {traction_wet:.2f} m/s2")
+# Steering return: second-order system released from 20 deg at speed.
+st = CAR["steering"]
+k = st["aligning_stiffness_high_speed_nm_per_rad"]
+c = st["damping_nm_s_per_rad"]; inertia = st["inertia_kg_m2_road_wheel_equiv"]
+zeta = c / (2 * math.sqrt(k * inertia))
+print(f"steering return damping ratio at speed: {zeta:.2f}")
+check("steering damping ratio", zeta, 0.58, 0.02)
+ang = math.radians(20.0); vel = 0.0; dt = 1/240; settle = None; overshoot = 0.0
+for i in range(240*4):
+    torque = -k * ang - c * vel - st["friction_torque_nm"] * math.tanh(vel/0.02)
+    vel += torque / inertia * dt; ang += vel * dt
+    overshoot = min(overshoot, ang)
+    if settle is None and abs(math.degrees(ang)) < 1.0:
+        settle = i * dt
+print(f"steering release from 20 deg: settles <1 deg at {settle:.2f} s, overshoot {math.degrees(overshoot):.1f} deg")
+check("steering settle time", settle, 0.45, 0.3)
 
 # Parking bay fit.
 side = (2.5 - W) / 2

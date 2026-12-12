@@ -1,1 +1,76 @@
-{"coordinate_system":{"forward":"positive forward from the rear axle (converted to Godot -Z in code)","origin":"centre of the rear axle, at ground level","steering_angle":"positive = steering left","x":"positive to the car's right","y":"positive up"},"dimensions_m":{"front_overhang_m":0.83,"height_m":1.675,"length_m":4.26,"rear_overhang_m":0.68,"tire_radius_m":0.315,"tire_width_m":0.195,"track_m":1.48,"wheelbase_m":2.75,"width_m":1.695},"display_name":"Sienta-class compact wagon (reference dimensions, not a licensed model)","estimated_values":["wheelbase_m (approx. 2750 mm for this class; verify against a specific trim before claiming exactness)","front_overhang_m and rear_overhang_m (split chosen so wheelbase + overhangs = published length)","track_m, tire_radius_m, tire_width_m","all eye_point_m values (manufacturers do not publish eye point; right-hand drive, seat position adjustable later)","all steering and powertrain_at values (behaviour approximations for this class, tuned to feel gentle and real, not measured from a specific car)"],"eye_point_m":{"eye_forward_from_rear_axle_m":1.55,"eye_height_m":1.28,"eye_lateral_m":0.38},"id":"sienta_class","powertrain_at":{"creep_accel_m_s2":0.6,"creep_speed_drive_m_s":1.1,"creep_speed_reverse_m_s":0.8,"drag_coeff":0.012,"max_accel_m_s2":2.2,"max_brake_decel_m_s2":6.0,"max_reverse_speed_m_s":5.0,"max_speed_m_s":33.3,"rolling_resistance_m_s2":0.15},"published_values":["length_m, width_m, height_m: Sienta-class reference dimensions recorded in DESIGN.md (4260 x 1695 x 1675 mm)"],"steering":{"max_road_wheel_angle_deg":35.0,"return_rate_deg_s":70.0,"road_wheel_rate_deg_s":45.0,"speed_limit_reference_m_s":8.0,"steering_ratio":14.0},"units":"metres, degrees, seconds unless noted"}
+{
+  "coordinate_system": {
+    "forward": "positive forward from the rear axle (converted to Godot -Z in code)",
+    "origin": "centre of the rear axle, at ground level",
+    "steering_angle": "positive = steering left",
+    "x": "positive to the car's right",
+    "y": "positive up"
+  },
+  "dimensions_m": {
+    "front_overhang_m": 0.83,
+    "height_m": 1.675,
+    "length_m": 4.26,
+    "rear_overhang_m": 0.68,
+    "tire_radius_m": 0.311,
+    "tire_width_m": 0.185,
+    "track_m": 1.49,
+    "wheelbase_m": 2.75,
+    "width_m": 1.695
+  },
+  "display_name": "Sienta-class compact wagon (reference dimensions, not a licensed model)",
+  "estimated_values": [
+    "front_overhang_m and rear_overhang_m (split chosen so wheelbase + overhangs = published length)",
+    "all eye_point_m values (manufacturers do not publish eye point; right-hand drive)",
+    "all dynamics values: front weight fraction, CG height, cornering stiffness, steering inertia/damping/friction, trail, CdA - defensible class estimates, not measured from a specific car",
+    "mu values are typical passenger-tire ranges from literature, not a specific tire compound measurement"
+  ],
+  "eye_point_m": {
+    "eye_forward_from_rear_axle_m": 1.55,
+    "eye_height_m": 1.28,
+    "eye_lateral_m": 0.38
+  },
+  "id": "sienta_class",
+  "powertrain_at": {
+    "creep_accel_m_s2": 0.6,
+    "creep_speed_drive_m_s": 1.1,
+    "creep_speed_reverse_m_s": 0.8,
+    "engine_braking_decel_m_s2": 0.45,
+    "max_accel_m_s2": 2.6,
+    "max_brake_decel_m_s2": 7.5,
+    "max_reverse_speed_m_s": 5.0,
+    "max_speed_m_s": 33.3
+  },
+  "published_values": [
+    "length_m, width_m: Sienta-class 4260 x 1695 mm; height varies by grade/year (1675-1715 mm), 1675 used",
+    "wheelbase_m 2750 mm, track approx 1490/1485 mm, tire 185/65R15 (Toyota/GAZOO catalog data for current Sienta grades)",
+    "vehicle mass approx 1280-1420 kg depending on grade/drivetrain (Toyota catalog); dynamics mass adds driver/fuel"
+  ],
+  "steering": {
+    "max_road_wheel_angle_deg": 35.0,
+    "steering_ratio": 14.0,
+    "ackermann_fraction": 1.0,
+    "caster_trail_m": 0.045,
+    "driver_torque_max_nm_road_wheel_equiv": 320.0,
+    "inertia_kg_m2_road_wheel_equiv": 60.0,
+    "damping_nm_s_per_rad": 480.0,
+    "friction_torque_nm": 18.0,
+    "aligning_stiffness_low_speed_nm_per_rad": 260.0,
+    "aligning_stiffness_high_speed_nm_per_rad": 2900.0
+  },
+  "units": "metres, degrees, seconds unless noted",
+  "dynamics": {
+    "mass_kg": 1400.0,
+    "front_weight_fraction": 0.58,
+    "cg_height_m": 0.55,
+    "yaw_inertia_kg_m2": 2100.0,
+    "mu_dry_asphalt": 0.85,
+    "mu_wet_asphalt": 0.55,
+    "rolling_resistance_coeff": 0.011,
+    "drag_area_m2": 0.75,
+    "air_density_kg_m3": 1.225,
+    "cornering_stiffness_front_n_per_rad": 65000.0,
+    "cornering_stiffness_rear_n_per_rad": 55000.0,
+    "tire_load_sensitivity_exponent": 0.12,
+    "driven_axle": "front"
+  }
+}

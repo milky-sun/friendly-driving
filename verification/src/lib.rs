@@ -59,6 +59,15 @@ impl CarData {
             eye_forward_from_rear_axle_m: json_number(&text, "eye_forward_from_rear_axle_m"),
             max_road_wheel_angle_deg: json_number(&text, "max_road_wheel_angle_deg"),
             max_brake_decel_m_s2: json_number(&text, "max_brake_decel_m_s2"),
+            mass_kg: json_number(&text, "mass_kg"),
+            front_weight_fraction: json_number(&text, "front_weight_fraction"),
+            cg_height_m: json_number(&text, "cg_height_m"),
+            mu_dry_asphalt: json_number(&text, "mu_dry_asphalt"),
+            mu_wet_asphalt: json_number(&text, "mu_wet_asphalt"),
+            rolling_resistance_coeff: json_number(&text, "rolling_resistance_coeff"),
+            steering_inertia: json_number(&text, "inertia_kg_m2_road_wheel_equiv"),
+            steering_damping: json_number(&text, "damping_nm_s_per_rad"),
+            aligning_stiffness_high: json_number(&text, "aligning_stiffness_high_speed_nm_per_rad"),
         }
     }
 
@@ -106,9 +115,45 @@ impl CarData {
         (r * heading.sin(), r * (1.0 - heading.cos()), heading)
     }
 
-    /// Braking distance including reaction distance.
+    /// Brake deceleration: system capability capped by friction limit mu*g.
+    pub fn brake_decel(&self, mu: f64) -> f64 {
+        self.max_brake_decel_m_s2.min(mu * G)
+    }
+
+    /// Braking distance including reaction distance, dry asphalt.
     pub fn braking_distance(&self, speed_m_s: f64, reaction_s: f64) -> f64 {
-        speed_m_s * reaction_s + speed_m_s * speed_m_s / (2.0 * self.max_brake_decel_m_s2)
+        self.braking_distance_mu(speed_m_s, reaction_s, self.mu_dry_asphalt)
+    }
+
+    pub fn braking_distance_mu(&self, speed_m_s: f64, reaction_s: f64, mu: f64) -> f64 {
+        speed_m_s * reaction_s + speed_m_s * speed_m_s / (2.0 * self.brake_decel(mu))
+    }
+
+    /// Ackermann inner/outer front-wheel angles (deg) at full lock.
+    pub fn ackermann_full_lock_deg(&self) -> (f64, f64) {
+        let r = self.min_turning_radius_rear_axle();
+        let inner = (self.wheelbase_m / (r - self.track_m / 2.0)).atan().to_degrees();
+        let outer = (self.wheelbase_m / (r + self.track_m / 2.0)).atan().to_degrees();
+        (inner, outer)
+    }
+
+    /// Longitudinal load transfer to the front axle (N) at a given decel (m/s^2).
+    pub fn load_transfer_front_n(&self, decel_m_s2: f64) -> f64 {
+        self.mass_kg * decel_m_s2 * self.cg_height_m / self.wheelbase_m
+    }
+
+    pub fn rolling_resistance_decel(&self) -> f64 {
+        self.rolling_resistance_coeff * G
+    }
+
+    /// Front-wheel-drive traction-limited acceleration (static front load).
+    pub fn traction_limited_accel(&self, mu: f64) -> f64 {
+        mu * self.front_weight_fraction * G
+    }
+
+    /// Steering return damping ratio at speed: c / (2*sqrt(k*I)).
+    pub fn steering_damping_ratio(&self) -> f64 {
+        self.steering_damping / (2.0 * (self.aligning_stiffness_high * self.steering_inertia).sqrt())
     }
 
     /// Does the body fit in a parking bay, and with what margin per side/end?

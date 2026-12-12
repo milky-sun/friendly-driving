@@ -53,6 +53,21 @@ var screenshot_path: String = ""
 var frame_count: int = 0
 var hold_demo_steering: bool = false
 
+# Scripted drive-through (--drive-test): feeds the same digital inputs a player
+# gives (throttle/brake/steer keys + F/R shift requests) through _process.
+var drive_test: bool = false
+var drive_time: float = 0.0
+var drive_phase: int = 0
+var drive_phase_time: float = 0.0
+var drive_shifts_done: int = 0
+var drive_max_speed_kmh: float = 0.0
+var drive_min_z: float = 0.0
+var drive_stop_z: float = 0.0
+var drive_reverse_start_z: float = 0.0
+var drive_shots: Dictionary = {}
+var drive_telemetry_acc: float = 0.0
+var drive_waypoint: int = 0
+
 func load_json(path: String) -> Dictionary:
 	var text: String = FileAccess.get_file_as_string(path)
 	var parsed: Variant = JSON.parse_string(text)
@@ -102,6 +117,11 @@ func _ready() -> void:
 		head_yaw = deg_to_rad(-40.0)
 	if "--calib" in OS.get_cmdline_user_args():
 		show_calib = true
+	if "--drive-test" in OS.get_cmdline_user_args():
+		drive_test = true
+		DirAccess.make_dir_recursive_absolute(
+			ProjectSettings.globalize_path("res://screenshots/drive"))
+		print("DRIVE-TEST start: P, brake, shift to D, creep, accelerate, slalom, stop, reverse, P")
 	_layout_hud()
 
 # ---------------------------------------------------------------- materials / primitives
@@ -332,6 +352,10 @@ func _build_car() -> Node3D:
 	box(steering_wheel_node, Vector3.ZERO, Vector3(0.32, 0.04, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
 	box(steering_wheel_node, Vector3(0, 0, 0.01), Vector3(0.13, 0.1, 0.05), mat(Color(0.34, 0.34, 0.38), 0.7))
 	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.045, 0.17, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
+	# Column stalks, Japanese RHD convention: indicator on the RIGHT of the
+	# column (push down = left turn, up = right turn), wiper on the LEFT.
+	box(car, local_pos(eye_x + 0.2, 0.94, eye_fwd + 0.4), Vector3(0.16, 0.025, 0.025), dark)
+	box(car, local_pos(eye_x - 0.2, 0.94, eye_fwd + 0.4), Vector3(0.16, 0.025, 0.025), dark)
 	# Soft cabin fill light so the interior is not pitch black (daylight through glass).
 	var cabin_light := OmniLight3D.new()
 	cabin_light.position = local_pos(0, 1.45, 1.2)
@@ -511,7 +535,7 @@ Sを踏みながら F: D方向 / R: P方向
 Q/E ウインカー　X ハザード　Space サイドブレーキ
 クリック→マウス首振り（Esc解除）
 F1 四隅　F2 予測進路　F3 俯瞰　M ミラー
-C 視角校正　H ヘルプ　T リセット"
+C 視角校正　H ヘルプ　V 路面乾/湿　T リセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -655,6 +679,11 @@ func _input(event: InputEvent) -> void:
 				model.reset()
 				head_yaw = 0.0
 				head_pitch = deg_to_rad(-4.0)
+			KEY_V:
+				var dyn: Dictionary = car_data["dynamics"]
+				var wet: bool = model.surface_mu > float(dyn["mu_wet_asphalt"]) + 0.01
+				model.surface_mu = float(dyn["mu_wet_asphalt"]) if wet else float(dyn["mu_dry_asphalt"])
+				model.last_shift_message = "路面: 湿（μ=%.2f）" % model.surface_mu if wet else "路面: 乾（μ=%.2f）" % model.surface_mu
 			KEY_H:
 				show_help = not show_help
 				_layout_hud()
@@ -683,7 +712,16 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
 		steer -= 1.0
 	model.parking_brake = Input.is_key_pressed(KEY_SPACE)
-	model.step(delta, throttle, brake, steer)
+	if drive_test:
+		# Fixed 60 Hz simulation, 4 substeps per rendered frame so llvmpipe's low
+		# frame rate does not stretch wall-clock time. Inputs come from the
+		# scripted driver below, through the same model.step() a player uses.
+		for i in range(16):
+			var inp: Dictionary = _drive_inputs(1.0 / 60.0)
+			model.parking_brake = false
+			model.step(1.0 / 60.0, inp["throttle"], inp["brake"], inp["steer"])
+	else:
+		model.step(delta, throttle, brake, steer)
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
 	blink_time += delta
@@ -696,6 +734,13 @@ func _process(delta: float) -> void:
 	frame_count += 1
 	if frame_count == 3:
 		_layout_hud()
+	if pending_drive_shot != "":
+		var img: Image = get_viewport().get_texture().get_image()
+		var path: String = "res://screenshots/drive/" + pending_drive_shot + ".png"
+		img.save_png(ProjectSettings.globalize_path(path))
+		print("DRIVE screenshot saved: ", path, " gear=", model.gear(),
+			" speed_kmh=", snappedf(model.speed * 3.6, 0.1))
+		pending_drive_shot = ""
 	if screenshot_path != "" and frame_count == 14:
 		var img: Image = get_viewport().get_texture().get_image()
 		img.save_png(screenshot_path)
@@ -706,8 +751,9 @@ func _process(delta: float) -> void:
 func _update_car_transform() -> void:
 	car_node.position = model.position
 	car_node.rotation.y = model.heading
-	for pivot in front_wheel_pivots:
-		pivot.rotation.y = model.steering_angle
+	var ack: Array = model.ackermann_angles()  # [left, right]
+	for i in range(front_wheel_pivots.size()):
+		front_wheel_pivots[i].rotation.y = ack[i]
 	var tire_r: float = float(car_data["dimensions_m"]["tire_radius_m"])
 	for spinner in wheel_spinners:
 		spinner.rotation.x -= model.speed / tire_r * get_process_delta_time()
@@ -774,6 +820,147 @@ func _update_hud() -> void:
 周辺視野は再現できないので、首振りとミラーで確認してください。" % [
 			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
 		_layout_hud()
+
+# ---------------------------------------------------------------- scripted drive-through
+
+func _drive_shot(name: String) -> void:
+	if drive_shots.has(name):
+		return
+	drive_shots[name] = true
+	# Capture on the next rendered frame via the existing screenshot path logic:
+	# queue it; _process saves when frame_count hits the target below.
+	pending_drive_shot = name
+
+var pending_drive_shot: String = ""
+
+func _drive_inputs(dt: float) -> Dictionary:
+	drive_time += dt
+	drive_phase_time += dt
+	drive_max_speed_kmh = maxf(drive_max_speed_kmh, model.speed * 3.6)
+	drive_min_z = minf(drive_min_z, model.position.z)
+	drive_telemetry_acc += dt
+	if drive_telemetry_acc >= 1.0:
+		drive_telemetry_acc = 0.0
+		print("DRIVE t=%.0fs phase=%d gear=%s speed=%.1fkm/h steer=%.1fdeg pos=(%.1f,%.1f) heading=%.1fdeg" % [
+			drive_time, drive_phase, model.gear(), model.speed * 3.6,
+			rad_to_deg(model.steering_angle), model.position.x, model.position.z,
+			rad_to_deg(model.heading)])
+	var throttle: float = 0.0
+	var brake: float = 0.0
+	var steer: float = 0.0
+	match drive_phase:
+		0:  # Brake held, shift P->R->N->D with F requests (same as player).
+			brake = 1.0
+			if drive_phase_time > 0.5 + float(drive_shifts_done) * 0.25 and drive_shifts_done < 3:
+				model.request_shift(1)
+				drive_shifts_done += 1
+			if drive_shifts_done >= 3 and drive_phase_time > 1.4:
+				_next_drive_phase()
+		1:  # Release brake: creep only, no throttle.
+			if drive_phase_time > 1.0:
+				_drive_shot("01-creep")
+			if drive_phase_time > 2.5:
+				_next_drive_phase()
+		2:  # Drive: waypoint steering + speed control, digital inputs only.
+			var waypoints: Array[Vector2] = [Vector2(0, -18), Vector2(1.9, -33),
+				Vector2(-1.9, -45), Vector2(0, -56)]
+			var wp: Vector2 = waypoints[mini(drive_waypoint, waypoints.size() - 1)]
+			var to_wp: Vector2 = wp - Vector2(model.position.x, model.position.z)
+			if to_wp.length() < 3.0 and drive_waypoint < waypoints.size() - 1:
+				drive_waypoint += 1
+				wp = waypoints[drive_waypoint]
+				to_wp = wp - Vector2(model.position.x, model.position.z)
+			# Desired heading: forward is -Z at heading 0; heading + = left.
+			var desired: float = atan2(-to_wp.x, -to_wp.y)
+			var err: float = wrapf(desired - model.heading, -PI, PI)
+			steer = clampf(err * 1.6, -1.0, 1.0)
+			var target_speed: float = (20.0 if model.position.z > -24.0 else 13.0) / 3.6
+			if model.position.z < -48.0:
+				target_speed = maxf(0.0, (model.position.z + 56.0) * 0.45)
+			if model.speed < target_speed - 0.15:
+				throttle = 1.0
+			elif model.speed > target_speed + 0.4:
+				brake = 1.0
+			if model.speed * 3.6 > 17.0:
+				_drive_shot("02-at-speed")
+			if absf(rad_to_deg(model.steering_angle)) > 5.0 and model.position.z < -24.0:
+				_drive_shot("03-turning")
+			if model.position.z <= -55.5 or (model.position.z < -50.0 and absf(model.speed) < 0.05 and drive_phase_time > 20.0):
+				brake = 1.0
+				throttle = 0.0
+				if absf(model.speed) < 0.03:
+					drive_stop_z = model.position.z
+					_next_drive_phase()
+			if drive_phase_time > 45.0:
+				brake = 1.0
+				if absf(model.speed) < 0.03:
+					drive_stop_z = model.position.z
+					_next_drive_phase()
+		3:  # Brake held, shift D->N->R.
+			brake = 1.0
+			if drive_phase_time > 0.5 + float(drive_shifts_done) * 0.25 and drive_shifts_done < 2:
+				model.request_shift(-1)
+				drive_shifts_done += 1
+			if drive_shifts_done >= 2 and drive_phase_time > 1.4:
+				drive_reverse_start_z = model.position.z
+				head_yaw = deg_to_rad(-100.0)  # look back over right shoulder
+				_next_drive_phase()
+		4:  # Reverse ~6 m with slight steering, head turned back.
+			steer = 1.0 if drive_phase_time < 1.2 else 0.0
+			if model.speed > -1.2:
+				throttle = 1.0
+			if drive_phase_time > 1.5:
+				_drive_shot("04-reversing")
+			if model.position.z - drive_reverse_start_z > 5.5:
+				brake = 1.0
+				throttle = 0.0
+				if absf(model.speed) < 0.03:
+					head_yaw = 0.0
+					_next_drive_phase()
+			if drive_phase_time > 20.0:
+				brake = 1.0
+				if absf(model.speed) < 0.03:
+					head_yaw = 0.0
+					_next_drive_phase()
+		5:  # Brake held, shift R->P, finish.
+			brake = 1.0
+			if drive_phase_time > 0.5 and drive_shifts_done < 1:
+				model.request_shift(-1)
+				drive_shifts_done += 1
+			if drive_phase_time > 1.2:
+				_drive_shot("05-stopped")
+			if drive_phase_time > 2.0 and pending_drive_shot == "":
+				_finish_drive_test()
+	return {"throttle": throttle, "brake": brake, "steer": steer}
+
+func _next_drive_phase() -> void:
+	print("DRIVE phase %d -> %d at t=%.1fs gear=%s pos=(%.1f,%.1f) speed=%.1fkm/h" % [
+		drive_phase, drive_phase + 1, drive_time, model.gear(),
+		model.position.x, model.position.z, model.speed * 3.6])
+	drive_phase += 1
+	drive_phase_time = 0.0
+	drive_shifts_done = 0
+
+var drive_finished: bool = false
+
+func _finish_drive_test() -> void:
+	if drive_finished:
+		return
+	drive_finished = true
+	var reverse_dist: float = model.position.z - drive_reverse_start_z
+	var finite: bool = is_finite(model.position.x) and is_finite(model.position.z) \
+		and is_finite(model.speed) and is_finite(model.heading)
+	var ok: bool = finite \
+		and drive_max_speed_kmh > 16.0 and drive_max_speed_kmh < 26.0 \
+		and drive_stop_z < -50.0 \
+		and reverse_dist > 4.0 \
+		and model.gear() == "P" and absf(model.speed) < 0.1
+	print("DRIVE-TEST max_speed=%.1fkm/h stop_z=%.1f reverse_dist=%.1fm final_gear=%s final_pos=(%.1f,%.1f) finite=%s" % [
+		drive_max_speed_kmh, drive_stop_z, reverse_dist, model.gear(),
+		model.position.x, model.position.z, str(finite)])
+	print("DRIVE-TEST ", "PASS" if ok else "FAIL")
+	drive_test = false
+	get_tree().quit(0 if ok else 1)
 
 # ---------------------------------------------------------------- self test (headless)
 

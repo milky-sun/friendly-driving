@@ -58,8 +58,12 @@ fn fov_calibration() {
 #[test]
 fn braking_distance() {
     let c = car();
-    // 40 km/h = 11.111 m/s; 11.111 + 11.111^2 / 12 = 21.40 m at 6 m/s^2.
-    close(c.braking_distance(40.0 / 3.6, 1.0), 21.40, 0.05);
+    // Dry: brake system 7.5 m/s^2 is below mu*g = 8.34, so 7.5 governs.
+    // 40 km/h = 11.111 m/s; 11.111 + 11.111^2 / 15 = 19.34 m.
+    close(c.braking_distance(40.0 / 3.6, 1.0), 19.34, 0.05);
+    // Wet: mu*g = 5.39 m/s^2 governs; distance grows to 22.56 m.
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_wet_asphalt), 22.56, 0.05);
+    close(c.brake_decel(c.mu_wet_asphalt), 5.39, 0.01);
     assert!(c.braking_distance(60.0 / 3.6, 1.0) > c.braking_distance(30.0 / 3.6, 1.0) * 2.0);
 }
 
@@ -83,4 +87,21 @@ fn eye_angles() {
     let right = c.eye_angle_to_front_corner_deg(1.0);
     assert!(left > 25.0, "left corner angle {left}");
     assert!(right < 0.0 && right > -15.0, "right corner angle {right}");
+}
+
+#[test]
+fn dynamics_numbers() {
+    let c = car();
+    let (inner, outer) = c.ackermann_full_lock_deg();
+    close(inner, 40.8, 0.2);
+    close(outer, 30.5, 0.2);
+    assert!(inner > outer + 5.0);
+    // 0.5g braking load transfer: m*a*h/L = 1400*4.903*0.55/2.75.
+    close(c.load_transfer_front_n(0.5 * 9.80665), 1373.0, 5.0);
+    close(c.rolling_resistance_decel(), 0.108, 0.002);
+    close(c.traction_limited_accel(c.mu_dry_asphalt), 4.83, 0.02);
+    close(c.traction_limited_accel(c.mu_wet_asphalt), 3.13, 0.02);
+    // Steering return should be well damped but not overdamped-dead.
+    let zeta = c.steering_damping_ratio();
+    assert!(zeta > 0.4 && zeta < 0.9, "zeta {zeta}");
 }

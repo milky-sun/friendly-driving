@@ -1,44 +1,78 @@
 class_name VehicleModel
 extends RefCounted
-## Custom kinematic bicycle model. Not Godot vehicle physics.
-## State: rear-axle centre position (Vector3, y unused), heading yaw (Godot Y rotation),
-## signed speed along the car's forward axis, road-wheel steering angle (rad, + = left).
-## The authoritative formulas are mirrored in verification/ (Rust + Python).
+## Vehicle dynamics model: dynamic bicycle model with tire friction limits,
+## blended to exact kinematics at parking speed so inner-wheel difference and
+## low-speed manoeuvring stay geometrically correct.
+##
+## Conventions: position = rear-axle centre (Godot XZ, forward = -Z at heading 0),
+## heading + = left, speed = signed forward speed of the CG, steering + = left.
+## Lateral velocity vy is CG velocity to the car's left; yaw_rate + = left.
+## Formulas/parameters are documented in docs/physics.md and mirrored in
+## verification/ (Rust + Python). Parameters live in the shared car JSON.
 
 const GEARS: Array[String] = ["P", "R", "N", "D"]
+const G: float = 9.80665
 
 var data: Dictionary
 var wheelbase: float
 var position: Vector3 = Vector3.ZERO
 var heading: float = 0.0
 var speed: float = 0.0
+var lateral_velocity: float = 0.0
+var yaw_rate: float = 0.0
 var steering_angle: float = 0.0
+var steering_velocity: float = 0.0  # rad/s, road-wheel equivalent
 var gear_index: int = 0  # P
 var throttle_pedal: float = 0.0
 var brake_pedal: float = 0.0
 var parking_brake: bool = false
 var last_shift_message: String = ""
+var surface_mu: float = 0.85
+var last_longitudinal_accel: float = 0.0
+var last_lateral_accel: float = 0.0
+var last_front_load_n: float = 0.0
+var last_rear_load_n: float = 0.0
 
 func _init(car_data: Dictionary) -> void:
 	data = car_data
 	wheelbase = float(data["dimensions_m"]["wheelbase_m"])
+	surface_mu = float(data["dynamics"]["mu_dry_asphalt"])
 
 func gear() -> String:
 	return GEARS[gear_index]
 
+func cg_from_rear_axle() -> float:
+	# Front weight fraction = CG distance from rear axle / wheelbase.
+	return wheelbase * float(data["dynamics"]["front_weight_fraction"])
+
+func cg_to_front_axle() -> float:
+	return wheelbase - cg_from_rear_axle()
+
 func max_steering_at_speed() -> float:
-	var s: Dictionary = data["steering"]
-	var limit: float = deg_to_rad(float(s["max_road_wheel_angle_deg"]))
-	var ref: float = float(s["speed_limit_reference_m_s"])
-	var ratio: float = absf(speed) / ref
-	return limit / (1.0 + ratio * ratio)
+	# Mechanical lock only. Speed sensitivity comes from aligning torque and
+	# tire saturation, not from artificially shrinking the available angle.
+	return deg_to_rad(float(data["steering"]["max_road_wheel_angle_deg"]))
 
 func steering_wheel_angle_deg() -> float:
-	# Positive = turned left, matching steering_angle sign.
 	return rad_to_deg(steering_angle) * float(data["steering"]["steering_ratio"])
 
-## Request a gear change. delta: +1 toward D, -1 toward P.
-## Real AT manners: brake must be pressed; P/R/D engagement only near standstill.
+## Ackermann angles for the two front wheels. Returns [left, right] in rad.
+## Inner wheel steers more; at full lock this is a large, visible difference.
+func ackermann_angles() -> Array:
+	var delta: float = steering_angle
+	if absf(delta) < 0.0001:
+		return [0.0, 0.0]
+	var track: float = float(data["dimensions_m"]["track_m"])
+	var frac: float = float(data["steering"]["ackermann_fraction"])
+	var radius: float = wheelbase / tan(absf(delta))  # to rear-axle centre
+	var inner: float = atan(wheelbase / maxf(radius - track * 0.5, 0.1))
+	var outer: float = atan(wheelbase / (radius + track * 0.5))
+	inner = lerpf(absf(delta), inner, frac)
+	outer = lerpf(absf(delta), outer, frac)
+	if delta > 0.0:  # turning left: left wheel is inner
+		return [inner, outer]
+	return [-outer, -inner]
+
 func request_shift(delta: int) -> bool:
 	var target: int = clampi(gear_index + delta, 0, GEARS.size() - 1)
 	if target == gear_index:
@@ -58,68 +92,161 @@ func request_shift(delta: int) -> bool:
 	last_shift_message = ""
 	return true
 
-## Advance one step. steer_input: -1 right .. +1 left (digital keys ramped by caller
-## into pedal values; steering itself ramps here so the wheel cannot snap).
+func _steering_step(delta: float, steer_input: float) -> void:
+	# Steering as a damped second-order system (road-wheel equivalent):
+	#   I * delta'' = driver torque - aligning torque - damping - friction
+	# Keyboard input commands driver torque, never the angle directly, so the
+	# wheel has weight and lag and returns smoothly without snapping.
+	var st: Dictionary = data["steering"]
+	var inertia: float = float(st["inertia_kg_m2_road_wheel_equiv"])
+	var damping: float = float(st["damping_nm_s_per_rad"])
+	var friction: float = float(st["friction_torque_nm"])
+	var speed_factor: float = absf(speed) / (absf(speed) + 3.0)
+	var mu_factor: float = surface_mu / float(data["dynamics"]["mu_dry_asphalt"])
+	var k_align: float = lerpf(float(st["aligning_stiffness_low_speed_nm_per_rad"]),
+		float(st["aligning_stiffness_high_speed_nm_per_rad"]) * mu_factor, speed_factor)
+	var driver_torque: float = clampf(steer_input, -1.0, 1.0) \
+		* float(st["driver_torque_max_nm_road_wheel_equiv"])
+	var torque: float = driver_torque - k_align * steering_angle \
+		- damping * steering_velocity \
+		- friction * tanh(steering_velocity / 0.02)
+	steering_velocity += torque / inertia * delta
+	steering_angle += steering_velocity * delta
+	var limit: float = max_steering_at_speed()
+	if steering_angle > limit:
+		steering_angle = limit
+		steering_velocity = minf(steering_velocity, 0.0)
+	elif steering_angle < -limit:
+		steering_angle = -limit
+		steering_velocity = maxf(steering_velocity, 0.0)
+
 func step(delta: float, throttle_input: float, brake_input: float, steer_input: float) -> void:
 	var pt: Dictionary = data["powertrain_at"]
-	var st: Dictionary = data["steering"]
+	var dyn: Dictionary = data["dynamics"]
+	var mass: float = float(dyn["mass_kg"])
+	var a: float = cg_to_front_axle()   # CG to front axle
+	var b: float = cg_from_rear_axle()  # CG to rear axle
+	var h: float = float(dyn["cg_height_m"])
 
-	# Pedals are continuous values that ramp while keys are held.
 	throttle_pedal = move_toward(throttle_pedal, clampf(throttle_input, 0.0, 1.0), delta * 2.5)
 	brake_pedal = move_toward(brake_pedal, clampf(brake_input, 0.0, 1.0), delta * 4.0)
+	_steering_step(delta, steer_input)
 
-	# Steering: turn at a limited rate, self-centre when released, clamp by speed.
-	var limit: float = max_steering_at_speed()
-	if absf(steer_input) > 0.01:
-		steering_angle += signf(steer_input) * deg_to_rad(float(st["road_wheel_rate_deg_s"])) * delta
-	else:
-		var return_rate: float = deg_to_rad(float(st["return_rate_deg_s"])) * clampf(absf(speed) / 3.0, 0.15, 1.0)
-		steering_angle = move_toward(steering_angle, 0.0, return_rate * delta)
-	steering_angle = clampf(steering_angle, -limit, limit)
+	# Axle loads with longitudinal load transfer from the previous step.
+	var weight: float = mass * G
+	var fz_front: float = weight * b / wheelbase - mass * last_longitudinal_accel * h / wheelbase
+	var fz_rear: float = weight * a / wheelbase + mass * last_longitudinal_accel * h / wheelbase
+	fz_front = clampf(fz_front, weight * 0.05, weight * 0.95)
+	fz_rear = clampf(fz_rear, weight * 0.05, weight * 0.95)
+	last_front_load_n = fz_front
+	last_rear_load_n = fz_rear
+	var load_exp: float = float(dyn["tire_load_sensitivity_exponent"])
+	var mu_front: float = surface_mu * pow(fz_front / (weight * b / wheelbase), -load_exp)
+	var mu_rear: float = surface_mu * pow(fz_rear / (weight * a / wheelbase), -load_exp)
 
-	# Longitudinal.
-	var accel: float = 0.0
+	# Lateral tire forces (dynamic bicycle). Only meaningful rolling forward;
+	# reverse and parking use the kinematic blend below.
+	var fy_front: float = 0.0
+	var fy_rear: float = 0.0
+	if speed > 0.5:
+		var alpha_front: float = steering_angle - atan2(lateral_velocity + a * yaw_rate, speed)
+		var alpha_rear: float = -atan2(lateral_velocity - b * yaw_rate, speed)
+		fy_front = clampf(float(dyn["cornering_stiffness_front_n_per_rad"]) * alpha_front,
+			-mu_front * fz_front, mu_front * fz_front)
+		fy_rear = clampf(float(dyn["cornering_stiffness_rear_n_per_rad"]) * alpha_rear,
+			-mu_rear * fz_rear, mu_rear * fz_rear)
+	var fy_total: float = fy_front + fy_rear
+
+	# Longitudinal force request.
+	var fx: float = 0.0
 	match gear():
 		"P":
-			speed = move_toward(speed, 0.0, float(pt["max_brake_decel_m_s2"]) * delta)
+			fx = -signf(speed) * minf(absf(speed) / maxf(delta, 0.001), float(pt["max_brake_decel_m_s2"])) * mass if absf(speed) > 0.001 else 0.0
 		"D", "R":
 			var dir: float = 1.0 if gear() == "D" else -1.0
 			var creep: float = dir * (float(pt["creep_speed_drive_m_s"]) if dir > 0.0 else float(pt["creep_speed_reverse_m_s"]))
 			if throttle_pedal > 0.01 and brake_pedal < 0.05:
 				var taper: float = clampf(1.0 - absf(speed) / float(pt["max_speed_m_s"]), 0.15, 1.0)
-				accel += dir * float(pt["max_accel_m_s2"]) * throttle_pedal * taper
+				var engine_fx: float = dir * float(pt["max_accel_m_s2"]) * throttle_pedal * taper * mass
+				# Front-wheel drive traction limit.
+				engine_fx = clampf(engine_fx, -mu_front * fz_front, mu_front * fz_front)
+				fx += engine_fx
 			elif brake_pedal < 0.05:
-				# Creep phenomenon: ease toward creep speed with no pedals.
-				speed = move_toward(speed, creep, float(pt["creep_accel_m_s2"]) * delta)
+				if absf(speed) < absf(creep) or signf(speed) != dir:
+					# Creep torque eases the car toward creep speed.
+					fx += clampf((creep - speed) / maxf(delta, 0.001), -float(pt["creep_accel_m_s2"]), float(pt["creep_accel_m_s2"])) * mass
+				else:
+					# Above creep with no throttle: engine braking.
+					fx += -dir * float(pt["engine_braking_decel_m_s2"]) * mass
 		"N":
 			pass
-	if brake_pedal > 0.01:
-		speed = move_toward(speed, 0.0, float(pt["max_brake_decel_m_s2"]) * brake_pedal * delta)
-	if parking_brake:
-		speed = move_toward(speed, 0.0, float(pt["max_brake_decel_m_s2"]) * delta)
-	if accel != 0.0:
-		speed += accel * delta
-	# Drag + rolling resistance (never reverses the car by themselves).
-	var drag: float = float(pt["drag_coeff"]) * speed * absf(speed)
-	speed -= drag * delta
-	if gear() == "N" and brake_pedal < 0.01:
-		speed = move_toward(speed, 0.0, float(pt["rolling_resistance_m_s2"]) * delta)
-	speed = clampf(speed, -float(pt["max_reverse_speed_m_s"]), float(pt["max_speed_m_s"]))
+	# Brakes: system capability capped by the friction circle (ABS threshold).
+	if brake_pedal > 0.01 or parking_brake:
+		var pedal: float = maxf(brake_pedal, 1.0 if parking_brake else 0.0)
+		var circle: float = sqrt(maxf(pow(surface_mu * weight, 2.0) - fy_total * fy_total, 0.0))
+		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * pedal * mass, circle)
+		if absf(speed) > 0.001:
+			fx += -signf(speed) * brake_fx
+		else:
+			fx = 0.0
+	# Rolling resistance + aerodynamic drag (never reverse the car alone).
+	if absf(speed) > 0.01:
+		var rr: float = float(dyn["rolling_resistance_coeff"]) * weight
+		var aero: float = 0.5 * float(dyn["air_density_kg_m3"]) * float(dyn["drag_area_m2"]) * speed * absf(speed)
+		fx += -signf(speed) * rr - aero
+	# Friction circle for the total longitudinal force as well.
+	var fx_limit: float = sqrt(maxf(pow(surface_mu * weight, 2.0) - fy_total * fy_total, 0.0))
+	fx = clampf(fx, -fx_limit, fx_limit)
 
-	# Bicycle kinematics, midpoint integration.
-	var yaw_rate: float = speed / wheelbase * tan(steering_angle)
+	var accel_x: float = fx / mass
+	# Prevent brake/creep overshoot through zero in one step.
+	if brake_pedal > 0.5 and throttle_pedal < 0.05 and absf(speed) < absf(accel_x) * delta:
+		speed = 0.0
+		accel_x = 0.0
+	else:
+		speed += (accel_x + lateral_velocity * yaw_rate) * delta
+	speed = clampf(speed, -float(pt["max_reverse_speed_m_s"]), float(pt["max_speed_m_s"]))
+	if absf(speed) < 0.005 and throttle_pedal < 0.01:
+		speed = 0.0
+	last_longitudinal_accel = accel_x
+
+	# Yaw / lateral dynamics, blended to exact kinematics at parking speed.
+	var yaw_kin: float = speed / wheelbase * tan(steering_angle)
+	var vy_kin: float = b * yaw_kin  # rear axle has no lateral slip kinematically
+	var blend: float = smoothstep(1.0, 3.0, speed)  # 0 = kinematic, 1 = dynamic
+	if blend > 0.0 and speed > 0.5:
+		var iz: float = float(dyn["yaw_inertia_kg_m2"])
+		var yaw_accel: float = (a * fy_front - b * fy_rear) / iz
+		var vy_accel: float = fy_total / mass - speed * yaw_rate
+		var dyn_yaw: float = yaw_rate + yaw_accel * delta
+		var dyn_vy: float = lateral_velocity + vy_accel * delta
+		yaw_rate = lerpf(yaw_kin, dyn_yaw, blend)
+		lateral_velocity = lerpf(vy_kin, dyn_vy, blend)
+	else:
+		yaw_rate = yaw_kin
+		lateral_velocity = vy_kin
+	last_lateral_accel = speed * yaw_rate
+
+	# Integrate rear-axle position. Rear-axle lateral velocity = vy - b*yaw.
 	var mid_heading: float = heading + yaw_rate * delta * 0.5
-	var forward: Vector3 = Vector3(-sin(mid_heading), 0.0, -cos(mid_heading))
-	position += forward * speed * delta
+	var vy_rear: float = lateral_velocity - b * yaw_rate
+	var dx: float = -sin(mid_heading) * speed - cos(mid_heading) * vy_rear
+	var dz: float = -cos(mid_heading) * speed + sin(mid_heading) * vy_rear
+	position += Vector3(dx, 0.0, dz) * delta
 	heading += yaw_rate * delta
 
 func reset() -> void:
 	position = Vector3.ZERO
 	heading = 0.0
 	speed = 0.0
+	lateral_velocity = 0.0
+	yaw_rate = 0.0
 	steering_angle = 0.0
+	steering_velocity = 0.0
 	gear_index = 0
 	throttle_pedal = 0.0
 	brake_pedal = 0.0
 	parking_brake = false
 	last_shift_message = ""
+	last_longitudinal_accel = 0.0
+	last_lateral_accel = 0.0

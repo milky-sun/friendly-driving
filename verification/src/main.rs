@@ -19,4 +19,10 @@ fn main() {
     println!("parking bay 2.5 x 5.0 m: fits={fits}, side margin {side:.3} m, end margin {end:.3} m");
     println!("eye angle to left front corner:  {:.1} deg", car.eye_angle_to_front_corner_deg(-1.0));
     println!("eye angle to right front corner: {:.1} deg", car.eye_angle_to_front_corner_deg(1.0));
+    println!("brake decel dry: {:.2} m/s2, wet: {:.2} m/s2", car.brake_decel(car.mu_dry_asphalt), car.brake_decel(car.mu_wet_asphalt));
+    println!("braking 40 km/h wet (1 s reaction): {:.2} m", car.braking_distance_mu(40.0/3.6, 1.0, car.mu_wet_asphalt));
+    let (inner, outer) = car.ackermann_full_lock_deg();
+    println!("Ackermann full lock: inner {inner:.1} deg, outer {outer:.1} deg");
+    println!("load transfer 0.5g braking: {:.0} N", car.load_transfer_front_n(0.5*9.80665));
+    println!("steering damping ratio: {:.2}", car.steering_damping_ratio());
 }
