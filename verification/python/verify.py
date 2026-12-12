@@ -88,7 +88,10 @@ check("numeric vs analytic z (=-R)", pos_z, -r_min, 0.05)
 vfov = math.degrees(2 * math.atan((DISPLAY["display_height_m"] / 2) / DISPLAY["viewing_distance_m"]))
 print(f"calibrated vertical FOV: {vfov:.2f} deg "
       f"(display {DISPLAY['display_height_m']} m, distance {DISPLAY['viewing_distance_m']} m)")
-check("vertical FOV", vfov, 20.61, 0.05)
+check("vertical FOV (default 0.215m/0.55m)", vfov, 22.12, 0.05)
+hfov = math.degrees(2 * math.atan(math.tan(math.radians(vfov) / 2) * 16 / 9))
+print(f"horizontal FOV at 16:9: {hfov:.2f} deg")
+check("horizontal FOV 16:9", hfov, 38.36, 0.1)
 
 # Braking.
 for kmh in (20, 30, 40, 60):

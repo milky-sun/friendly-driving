@@ -37,6 +37,13 @@ var path_mesh_instance: MeshInstance3D
 
 var hud_label: Label
 var message_label: Label
+var speed_label: Label
+var gear_labels: Dictionary = {}
+var help_label: Label
+var calib_label: Label
+var hud_panels: Array[PanelContainer] = []
+var calib_panel: PanelContainer
+var show_calib: bool = false
 var mirror_rects: Array[TextureRect] = []
 var mirror_cameras: Array[Camera3D] = []
 var mirror_defs: Array[Dictionary] = []
@@ -87,6 +94,13 @@ func _ready() -> void:
 		hold_demo_steering = true
 	if "--look-down" in OS.get_cmdline_user_args():
 		head_pitch = deg_to_rad(-24.0)
+	if "--look-left" in OS.get_cmdline_user_args():
+		head_yaw = deg_to_rad(55.0)
+	if "--look-right" in OS.get_cmdline_user_args():
+		head_yaw = deg_to_rad(-40.0)
+	if "--calib" in OS.get_cmdline_user_args():
+		show_calib = true
+	_layout_hud()
 
 # ---------------------------------------------------------------- materials / primitives
 
@@ -127,6 +141,9 @@ func cylinder(parent: Node, pos: Vector3, radius: float, height: float, material
 	parent.add_child(mi)
 	return mi
 
+func eye_x_hint(data: Dictionary) -> float:
+	return float(data["eye_point_m"]["eye_lateral_m"])
+
 func local_pos(x: float, y: float, forward: float) -> Vector3:
 	return Vector3(x, y, -forward)
 
@@ -136,10 +153,10 @@ func _build_environment() -> void:
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
 	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color(0.55, 0.7, 0.85)
+	e.background_color = Color(0.45, 0.62, 0.8)
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.75, 0.8, 0.85)
-	e.ambient_light_energy = 0.95
+	e.ambient_light_energy = 0.55
 	env.environment = e
 	add_child(env)
 	var sun := DirectionalLight3D.new()
@@ -148,10 +165,10 @@ func _build_environment() -> void:
 	add_child(sun)
 
 func _build_ground() -> void:
-	var ground_mat := mat(Color(0.42, 0.44, 0.46))
+	var ground_mat := mat(Color(0.22, 0.23, 0.25))
 	box(self, Vector3(0, -0.05, 0), Vector3(220, 0.1, 220), ground_mat)
 	# 5 m grid lines for scale reference.
-	var line_mat := mat(Color(0.55, 0.57, 0.59))
+	var line_mat := mat(Color(0.45, 0.47, 0.49))
 	for i in range(-20, 21):
 		var p: float = float(i) * 5.0
 		box(self, Vector3(p, 0.005, 0), Vector3(0.06, 0.01, 200), line_mat)
@@ -174,12 +191,25 @@ func _build_ground() -> void:
 	_make_cone(Vector3(-3.5, 0, -6))
 	_make_cone(Vector3(3.5, 0, 6))
 	# Scale-reference buildings / blocks.
-	var wall := mat(Color(0.72, 0.68, 0.62))
-	var wall2 := mat(Color(0.6, 0.65, 0.7))
-	box(self, Vector3(-18, 4, -25), Vector3(14, 8, 10), wall)
-	box(self, Vector3(20, 6, -45), Vector3(16, 12, 12), wall2)
-	box(self, Vector3(-22, 3, 15), Vector3(12, 6, 10), wall2)
-	box(self, Vector3(18, 2.5, 18), Vector3(10, 5, 8), wall)
+	var wall := mat(Color(0.55, 0.48, 0.4))
+	var wall2 := mat(Color(0.42, 0.5, 0.58))
+	var roof_mat := mat(Color(0.25, 0.26, 0.28))
+	var win_mat := mat(Color(0.16, 0.22, 0.3), 0.3)
+	for spec in [[-18.0, 8.0, -25.0, 14.0, 10.0], [20.0, 12.0, -45.0, 16.0, 12.0],
+			[-22.0, 6.0, 15.0, 12.0, 10.0], [18.0, 5.0, 18.0, 10.0, 8.0]]:
+		var bx: float = spec[0]
+		var bh: float = spec[1]
+		var bz: float = spec[2]
+		var bw: float = spec[3]
+		var bd: float = spec[4]
+		box(self, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall if bx < 0.0 else wall2)
+		box(self, Vector3(bx, bh + 0.15, bz), Vector3(bw + 0.4, 0.3, bd + 0.4), roof_mat)
+		# Window bands so the boxes read as buildings, not blank slabs.
+		var floors: int = int(bh / 3.0)
+		for f in range(floors):
+			var wy: float = 1.8 + float(f) * 3.0
+			box(self, Vector3(bx, wy, bz + bd * 0.5 + 0.03), Vector3(bw * 0.82, 1.1, 0.06), win_mat)
+			box(self, Vector3(bx, wy, bz - bd * 0.5 - 0.03), Vector3(bw * 0.82, 1.1, 0.06), win_mat)
 
 func _make_cone(pos: Vector3) -> void:
 	var orange := mat(Color(0.95, 0.4, 0.08))
@@ -205,9 +235,11 @@ func _build_car() -> Node3D:
 
 	var car := Node3D.new()
 	car.name = "Car"
-	var body_mat := mat(Color(0.75, 0.78, 0.82), 0.35)
+	var body_mat := mat(Color(0.42, 0.5, 0.62), 0.35)
 	var dark := mat(Color(0.12, 0.12, 0.14), 0.9)
-	var interior := unshaded(Color(0.42, 0.42, 0.46))
+	var interior := mat(Color(0.32, 0.33, 0.36), 0.95)
+	var trim := mat(Color(0.45, 0.44, 0.42), 0.95)  # pillar / headliner trim, light like a real cabin
+	var dash_mat := mat(Color(0.2, 0.2, 0.22), 0.9)
 	var glass := StandardMaterial3D.new()
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass.albedo_color = Color(0.6, 0.8, 0.9, 0.16)
@@ -233,15 +265,29 @@ func _build_car() -> Node3D:
 	var cabin_len: float = cabin_front - cabin_rear
 	var cabin_centre: float = (cabin_front + cabin_rear) * 0.5
 	box(car, local_pos(0, height - 0.04, cabin_centre), Vector3(width * 0.94, 0.08, cabin_len), body_mat)
+	# Headliner + windshield header: the band you see above the glass when you look up/forward.
+	box(car, local_pos(0, height - 0.1, cabin_centre), Vector3(width * 0.9, 0.04, cabin_len * 0.96), trim)
+	box(car, local_pos(0, 1.56, cabin_front - 0.3), Vector3(width * 0.92, 0.2, 0.1),
+		trim, Vector3(deg_to_rad(-24.0), 0, 0))
+	# Sun visors.
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * 0.42, 1.5, cabin_front - 0.34), Vector3(0.62, 0.02, 0.2),
+			trim, Vector3(deg_to_rad(-55.0), 0, 0))
 	# A-pillars (slanted), B/C pillars (vertical). These create the real blind spots.
 	for side in [-1.0, 1.0]:
 		var x: float = side * (width * 0.5 - 0.05)
-		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.09, 0.85, 0.09),
-			body_mat, Vector3(deg_to_rad(-24.0), 0, 0))
-		box(car, local_pos(x, 1.3, 1.15), Vector3(0.08, 0.72, 0.08), body_mat)
-		box(car, local_pos(x, 1.3, cabin_rear + 0.1), Vector3(0.1, 0.72, 0.1), body_mat)
-		# Door upper frame rail.
-		box(car, local_pos(x, height - 0.1, cabin_centre), Vector3(0.07, 0.07, cabin_len), body_mat)
+		# A-pillar: slanted, interior trim on the cabin side. From the eye point the
+		# right A-pillar sits ~34 deg right and the left ~62 deg left, i.e. outside the
+		# calibrated forward FOV (half-angle ~18 deg horizontal) exactly as in a real
+		# car on a small screen; head-look brings them into view and they occlude.
+		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.11, 0.9, 0.13),
+			trim, Vector3(deg_to_rad(-24.0), 0, 0))
+		# B-pillar just behind the front seats, C-pillar at the rear.
+		box(car, local_pos(x, 1.3, 1.02), Vector3(0.1, 0.74, 0.12), trim)
+		box(car, local_pos(x, 1.3, cabin_rear + 0.12), Vector3(0.12, 0.74, 0.2), trim)
+		# Door upper frame rail + window sill trim.
+		box(car, local_pos(x, height - 0.12, cabin_centre), Vector3(0.09, 0.09, cabin_len), trim)
+		box(car, local_pos(x, 0.99, cabin_centre), Vector3(0.09, 0.06, cabin_len), trim)
 	# Windshield + rear glass + side glass (very light tint, mostly for reflections of shape).
 	box(car, local_pos(0, 1.32, cabin_front - 0.16), Vector3(width * 0.9, 0.78, 0.02),
 		glass, Vector3(deg_to_rad(-24.0), 0, 0))
@@ -250,8 +296,13 @@ func _build_car() -> Node3D:
 		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, cabin_centre),
 			Vector3(0.02, 0.62, cabin_len * 0.92), glass)
 	# Dashboard, centre console, seats (simple), rear bench back.
-	box(car, local_pos(0, 0.98, 2.22), Vector3(width * 0.92, 0.2, 0.38), interior)
-	box(car, local_pos(0, 0.72, 1.55), Vector3(0.34, 0.5, 0.9), interior)
+	# Two-tier dashboard: lower main body + shallower top pad, so it is not one black slab.
+	box(car, local_pos(0, 0.88, 2.24), Vector3(width * 0.92, 0.34, 0.34), dash_mat)
+	box(car, local_pos(0, 1.03, 2.3), Vector3(width * 0.92, 0.07, 0.42), interior)
+	# Instrument cluster hood in front of the driver + centre display.
+	box(car, local_pos(eye_x_hint(car_data), 1.08, 2.14), Vector3(0.42, 0.1, 0.2), dash_mat)
+	box(car, local_pos(0, 1.12, 2.18), Vector3(0.3, 0.19, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
+	box(car, local_pos(0, 0.68, 1.62), Vector3(0.34, 0.44, 0.85), interior)
 	var eye: Dictionary = car_data["eye_point_m"]
 	var eye_x: float = float(eye["eye_lateral_m"])
 	var eye_fwd: float = float(eye["eye_forward_from_rear_axle_m"])
@@ -262,19 +313,26 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, 0.95, 0.05), Vector3(width * 0.85, 0.7, 0.18), interior)
 	# Steering wheel (right-hand drive), torus + spokes, tilts toward driver.
 	steering_wheel_node = Node3D.new()
-	steering_wheel_node.position = local_pos(eye_x, 1.05, eye_fwd + 0.38)
+	steering_wheel_node.position = local_pos(eye_x, 0.97, eye_fwd + 0.44)
 	steering_wheel_node.rotation.x = deg_to_rad(-18.0)
 	car.add_child(steering_wheel_node)
 	var torus := MeshInstance3D.new()
 	var torus_mesh := TorusMesh.new()
 	torus_mesh.inner_radius = 0.165
 	torus_mesh.outer_radius = 0.19
-	torus_mesh.material = unshaded(Color(0.07, 0.07, 0.09))
+	torus_mesh.material = mat(Color(0.16, 0.16, 0.18), 0.8)
 	torus.mesh = torus_mesh
 	torus.rotation.x = PI * 0.5  # TorusMesh lies flat (XZ); stand it up facing the driver
 	steering_wheel_node.add_child(torus)
 	box(steering_wheel_node, Vector3.ZERO, Vector3(0.34, 0.045, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
 	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.05, 0.18, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
+	# Soft cabin fill light so the interior is not pitch black (daylight through glass).
+	var cabin_light := OmniLight3D.new()
+	cabin_light.position = local_pos(0, 1.45, 1.2)
+	cabin_light.light_energy = 0.35
+	cabin_light.omni_range = 2.6
+	cabin_light.shadow_enabled = false
+	car.add_child(cabin_light)
 	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
 	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.26, 0.09, 0.03), dark)
 	for side in [-1.0, 1.0]:
@@ -314,7 +372,7 @@ func _build_car() -> Node3D:
 func _build_cameras() -> void:
 	driver_camera = Camera3D.new()
 	driver_camera.keep_aspect = Camera3D.KEEP_HEIGHT
-	driver_camera.near = 0.05
+	driver_camera.near = 0.03
 	driver_camera.far = 300.0
 	add_child(driver_camera)
 	driver_camera.current = true
@@ -397,26 +455,106 @@ func _update_assists() -> void:
 	im.surface_end()
 	path_mesh_instance.mesh = im
 
+func _panel(layer: CanvasLayer) -> PanelContainer:
+	var panel := PanelContainer.new()
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.06, 0.08, 0.72)
+	style.corner_radius_top_left = 10
+	style.corner_radius_top_right = 10
+	style.corner_radius_bottom_left = 10
+	style.corner_radius_bottom_right = 10
+	style.content_margin_left = 16
+	style.content_margin_right = 16
+	style.content_margin_top = 10
+	style.content_margin_bottom = 10
+	panel.add_theme_stylebox_override("panel", style)
+	layer.add_child(panel)
+	hud_panels.append(panel)
+	return panel
+
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
+	layer.layer = 3
 	add_child(layer)
+	# Bottom-left: big speed + AT gear indicator (P R N D, current highlighted).
+	var dash := _panel(layer)
+	var vbox := VBoxContainer.new()
+	dash.add_child(vbox)
+	speed_label = Label.new()
+	speed_label.add_theme_font_size_override("font_size", 54)
+	vbox.add_child(speed_label)
+	var gear_row := HBoxContainer.new()
+	gear_row.add_theme_constant_override("separation", 18)
+	vbox.add_child(gear_row)
+	for g in ["P", "R", "N", "D"]:
+		var gl := Label.new()
+		gl.text = g
+		gl.add_theme_font_size_override("font_size", 44)
+		gear_row.add_child(gl)
+		gear_labels[g] = gl
 	hud_label = Label.new()
-	hud_label.position = Vector2(16, 110)
+	hud_label.text = "ハンドル 0° 舵角 0.0°\nアクセル 0% ブレーキ 0%\n補助 四隅:off 予測進路:off 俯瞰:off"
 	hud_label.add_theme_font_size_override("font_size", 22)
-	hud_label.add_theme_color_override("font_shadow_color", Color.BLACK)
-	hud_label.add_theme_constant_override("shadow_offset_x", 2)
-	hud_label.add_theme_constant_override("shadow_offset_y", 2)
-	layer.add_child(hud_label)
+	vbox.add_child(hud_label)
+	# Top-right: controls help, readable size.
+	var help_panel := _panel(layer)
+	help_label = Label.new()
+	help_label.add_theme_font_size_override("font_size", 21)
+	help_label.text = "W/S アクセル/ブレーキ　A/D ハンドル
+Sを踏みながら F: D方向 / R: P方向
+Q/E ウインカー　X ハザード　Space サイドブレーキ
+クリック→マウス首振り（Esc解除）
+F1 四隅　F2 予測進路　F3 俯瞰　M ミラー
+C 視角校正　T リセット"
+	help_panel.add_child(help_label)
+	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
-	message_label.position = Vector2(16, 640)
-	message_label.add_theme_font_size_override("font_size", 20)
+	message_label.add_theme_font_size_override("font_size", 28)
 	message_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
+	message_label.add_theme_color_override("font_shadow_color", Color.BLACK)
+	message_label.add_theme_constant_override("shadow_offset_x", 2)
+	message_label.add_theme_constant_override("shadow_offset_y", 2)
 	layer.add_child(message_label)
-	var help := Label.new()
-	help.position = Vector2(880, 110)
-	help.add_theme_font_size_override("font_size", 15)
-	help.text = "W/S: アクセル/ブレーキ  A/D: ハンドル\nSを踏みながら F: D方向へ / R: P方向へ\nQ/E: ウインカー  X: ハザード  Space: サイドブレーキ\nクリック: マウス首振り (Escで解除)\nF1: 四隅マーカー  F2: 予測進路  F3: 俯瞰  M: ミラー\n+/-: 視聴距離調整  T: リセット"
-	layer.add_child(help)
+	# Calibration panel (C).
+	calib_panel = _panel(layer)
+	calib_label = Label.new()
+	calib_label.add_theme_font_size_override("font_size", 24)
+	calib_panel.add_child(calib_label)
+	get_viewport().size_changed.connect(_layout_hud)
+	_layout_hud()
+
+func _layout_hud() -> void:
+	# Layout from the actual visible size so fullscreen/Retina windows keep HUD and
+	# mirrors anchored to the corners instead of 1280x720 pixel positions.
+	var size: Vector2 = get_viewport().get_visible_rect().size
+	if size.x < 100.0:
+		size = Vector2(1280, 720)
+	var u: float = clampf(size.y / 720.0, 0.75, 2.2)
+	if hud_panels.size() >= 2:
+		var dash: PanelContainer = hud_panels[0]
+		dash.reset_size()
+		dash.position = Vector2(16 * u, size.y - dash.size.y - 16 * u)
+		var help_panel: PanelContainer = hud_panels[1]
+		help_panel.reset_size()
+		help_panel.position = Vector2(size.x - help_panel.size.x - 16 * u, 16 * u)
+	if message_label:
+		message_label.reset_size()
+		message_label.position = Vector2((size.x - message_label.size.x) * 0.5, size.y - 64 * u)
+	if calib_panel:
+		calib_panel.visible = show_calib
+		calib_panel.reset_size()
+		calib_panel.position = Vector2(16 * u, 120 * u)
+	# Mirrors: rear top-centre, door mirrors at left/right edges, mid-lower height.
+	if mirror_rects.size() == 3:
+		var rw: float = 300 * u
+		mirror_rects[0].position = Vector2((size.x - rw) * 0.5, 10 * u)
+		mirror_rects[0].size = Vector2(rw, 98 * u)
+		var dw: float = 250 * u
+		var dh: float = 160 * u
+		mirror_rects[1].position = Vector2(12 * u, size.y * 0.52)
+		mirror_rects[1].size = Vector2(dw, dh)
+		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.52)
+		mirror_rects[2].size = Vector2(dw, dh)
 
 func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float) -> void:
 	var viewport := SubViewport.new()
@@ -446,11 +584,12 @@ func _build_mirrors() -> void:
 	add_child(layer)
 	var d: Dictionary = car_data["dimensions_m"]
 	var half_w: float = float(d["width_m"]) * 0.5
-	# Rear-view mirror (top centre) and door mirrors (bottom corners).
+	# Rear-view mirror (top centre) and door mirrors (left/right edges).
+	# _layout_hud() re-anchors them to the actual window size.
 	# These are real rendered views from cameras at the mirror positions.
-	_make_mirror(layer, Rect2(480, 8, 320, 92), local_pos(0, 1.48, 2.07), Vector3(0, -0.06, 1), 55.0)
-	_make_mirror(layer, Rect2(8, 560, 230, 150), local_pos(-half_w - 0.09, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
-	_make_mirror(layer, Rect2(1042, 560, 230, 150), local_pos(half_w + 0.09, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
+	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.48, 2.07), Vector3(0, -0.06, 1), 55.0)
+	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-half_w - 0.09, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
+	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(half_w + 0.09, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
@@ -501,11 +640,20 @@ func _input(event: InputEvent) -> void:
 				model.reset()
 				head_yaw = 0.0
 				head_pitch = 0.0
+			KEY_C:
+				show_calib = not show_calib
+				_layout_hud()
 			KEY_EQUAL, KEY_KP_ADD:
-				viewing_distance_m = clampf(viewing_distance_m - 0.05, 0.25, 2.0)
+				viewing_distance_m = clampf(viewing_distance_m - 0.02, 0.25, 2.0)
 				_apply_fov()
 			KEY_MINUS, KEY_KP_SUBTRACT:
-				viewing_distance_m = clampf(viewing_distance_m + 0.05, 0.25, 2.0)
+				viewing_distance_m = clampf(viewing_distance_m + 0.02, 0.25, 2.0)
+				_apply_fov()
+			KEY_PERIOD:
+				display_height_m = clampf(display_height_m + 0.005, 0.08, 0.8)
+				_apply_fov()
+			KEY_COMMA:
+				display_height_m = clampf(display_height_m - 0.005, 0.08, 0.8)
 				_apply_fov()
 
 func _process(delta: float) -> void:
@@ -528,6 +676,8 @@ func _process(delta: float) -> void:
 	_update_lamps()
 	_update_hud()
 	frame_count += 1
+	if frame_count == 3:
+		_layout_hud()
 	if screenshot_path != "" and frame_count == 45:
 		var img: Image = get_viewport().get_texture().get_image()
 		img.save_png(screenshot_path)
@@ -577,15 +727,35 @@ func _update_lamps() -> void:
 
 func _update_hud() -> void:
 	var kmh: float = model.speed * 3.6
+	speed_label.text = "%.0f km/h" % absf(kmh)
+	for g in gear_labels.keys():
+		var gl: Label = gear_labels[g]
+		if g == model.gear():
+			gl.add_theme_color_override("font_color", Color(1.0, 0.75, 0.15))
+		else:
+			gl.add_theme_color_override("font_color", Color(0.55, 0.58, 0.62))
 	var assists: String = "四隅:%s 予測進路:%s 俯瞰:%s" % [
 		"ON" if assist_corners else "off",
 		"ON" if assist_path else "off",
 		"ON" if overhead_view else "off"]
-	hud_label.text = "%5.1f km/h   ギア %s\nハンドル %6.0f°  舵角 %5.1f°\nアクセル %.0f%%  ブレーキ %.0f%%\nFOV %.1f° (画面高 %.0fcm / 距離 %.0fcm)\n補助 %s" % [
-		kmh, model.gear(), model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
-		model.throttle_pedal * 100.0, model.brake_pedal * 100.0,
-		driver_camera.fov, display_height_m * 100.0, viewing_distance_m * 100.0, assists]
+	hud_label.text = "ハンドル %.0f° 舵角 %.1f°
+アクセル %.0f%% ブレーキ %.0f%%
+補助 %s" % [
+		model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
+		model.throttle_pedal * 100.0, model.brake_pedal * 100.0, assists]
 	message_label.text = model.last_shift_message
+	if show_calib:
+		var size: Vector2 = get_viewport().get_visible_rect().size
+		var aspect: float = size.x / maxf(size.y, 1.0)
+		var hfov: float = rad_to_deg(2.0 * atan(tan(deg_to_rad(driver_camera.fov) * 0.5) * aspect))
+		calib_label.text = "視角校正（Cで閉じる）
+画面（窓）の高さ %.1f cm　［ , / . で調整 ］
+目から画面まで %.0f cm　［ - / + で調整 ］
+垂直FOV %.1f°　水平FOV %.1f°
+実測に合わせると、画面が目に張る角度と一致します。
+周辺視野は再現できないので、首振りとミラーで確認してください。" % [
+			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
+		_layout_hud()
 
 # ---------------------------------------------------------------- self test (headless)
 
