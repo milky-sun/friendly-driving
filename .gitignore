@@ -1,0 +1,9 @@
+# Godot
+.godot/
+*.import
+
+# Rust
+target/
+
+# OS / editor
+.DS_Store
