@@ -20,7 +20,7 @@ var indicator_lamps: Dictionary = {}
 var brake_lamps: Array[MeshInstance3D] = []
 
 var head_yaw: float = 0.0    # + = look left, human neck range
-var head_pitch: float = 0.0  # + = look up
+var head_pitch: float = deg_to_rad(-4.0)  # + = look up; slight down-gaze default
 var viewing_distance_m: float
 var display_height_m: float
 
@@ -44,7 +44,9 @@ var calib_label: Label
 var hud_panels: Array[PanelContainer] = []
 var calib_panel: PanelContainer
 var show_calib: bool = false
+var show_help: bool = true
 var mirror_rects: Array[TextureRect] = []
+var mirror_borders: Array[ColorRect] = []
 var mirror_cameras: Array[Camera3D] = []
 var mirror_defs: Array[Dictionary] = []
 var screenshot_path: String = ""
@@ -165,8 +167,9 @@ func _build_environment() -> void:
 	add_child(sun)
 
 func _build_ground() -> void:
-	var ground_mat := mat(Color(0.22, 0.23, 0.25))
-	box(self, Vector3(0, -0.05, 0), Vector3(220, 0.1, 220), ground_mat)
+	box(self, Vector3(0, -0.08, 0), Vector3(400, 0.1, 400), mat(Color(0.3, 0.42, 0.28)))
+	var ground_mat := mat(Color(0.2, 0.21, 0.23))
+	box(self, Vector3(0, -0.05, 0), Vector3(120, 0.1, 160), ground_mat)
 	# 5 m grid lines for scale reference.
 	var line_mat := mat(Color(0.45, 0.47, 0.49))
 	for i in range(-20, 21):
@@ -235,10 +238,10 @@ func _build_car() -> Node3D:
 
 	var car := Node3D.new()
 	car.name = "Car"
-	var body_mat := mat(Color(0.42, 0.5, 0.62), 0.35)
+	var body_mat := mat(Color(0.16, 0.28, 0.45), 0.35)
 	var dark := mat(Color(0.12, 0.12, 0.14), 0.9)
 	var interior := mat(Color(0.32, 0.33, 0.36), 0.95)
-	var trim := mat(Color(0.45, 0.44, 0.42), 0.95)  # pillar / headliner trim, light like a real cabin
+	var trim := mat(Color(0.62, 0.6, 0.56), 0.95)  # pillar / headliner trim, light like a real cabin
 	var dash_mat := mat(Color(0.2, 0.2, 0.22), 0.9)
 	var glass := StandardMaterial3D.new()
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -267,8 +270,9 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, height - 0.04, cabin_centre), Vector3(width * 0.94, 0.08, cabin_len), body_mat)
 	# Headliner + windshield header: the band you see above the glass when you look up/forward.
 	box(car, local_pos(0, height - 0.1, cabin_centre), Vector3(width * 0.9, 0.04, cabin_len * 0.96), trim)
-	box(car, local_pos(0, 1.56, cabin_front - 0.3), Vector3(width * 0.92, 0.2, 0.1),
+	box(car, local_pos(0, 1.58, cabin_front - 0.3), Vector3(width * 0.92, 0.13, 0.08),
 		trim, Vector3(deg_to_rad(-24.0), 0, 0))
+	box(car, local_pos(0, height + 0.005, cabin_centre + 0.55), Vector3(width * 0.8, 0.02, 0.7), mat(Color(0.1, 0.16, 0.24), 0.25))
 	# Sun visors.
 	for side in [-1.0, 1.0]:
 		box(car, local_pos(side * 0.42, 1.5, cabin_front - 0.34), Vector3(0.62, 0.02, 0.2),
@@ -280,11 +284,11 @@ func _build_car() -> Node3D:
 		# right A-pillar sits ~34 deg right and the left ~62 deg left, i.e. outside the
 		# calibrated forward FOV (half-angle ~18 deg horizontal) exactly as in a real
 		# car on a small screen; head-look brings them into view and they occlude.
-		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.11, 0.9, 0.13),
+		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.07, 0.9, 0.09),
 			trim, Vector3(deg_to_rad(-24.0), 0, 0))
 		# B-pillar just behind the front seats, C-pillar at the rear.
-		box(car, local_pos(x, 1.3, 1.02), Vector3(0.1, 0.74, 0.12), trim)
-		box(car, local_pos(x, 1.3, cabin_rear + 0.12), Vector3(0.12, 0.74, 0.2), trim)
+		box(car, local_pos(x, 1.3, 1.02), Vector3(0.07, 0.74, 0.09), trim)
+		box(car, local_pos(x, 1.3, cabin_rear + 0.12), Vector3(0.09, 0.74, 0.16), trim)
 		# Door upper frame rail + window sill trim.
 		box(car, local_pos(x, height - 0.12, cabin_centre), Vector3(0.09, 0.09, cabin_len), trim)
 		box(car, local_pos(x, 0.99, cabin_centre), Vector3(0.09, 0.06, cabin_len), trim)
@@ -300,7 +304,8 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, 0.88, 2.24), Vector3(width * 0.92, 0.34, 0.34), dash_mat)
 	box(car, local_pos(0, 1.03, 2.3), Vector3(width * 0.92, 0.07, 0.42), interior)
 	# Instrument cluster hood in front of the driver + centre display.
-	box(car, local_pos(eye_x_hint(car_data), 1.08, 2.14), Vector3(0.42, 0.1, 0.2), dash_mat)
+	box(car, local_pos(eye_x_hint(car_data), 1.06, 2.2), Vector3(0.34, 0.07, 0.16), dash_mat)
+	box(car, local_pos(eye_x_hint(car_data), 1.02, 2.12), Vector3(0.3, 0.13, 0.02), unshaded(Color(0.1, 0.2, 0.3)))
 	box(car, local_pos(0, 1.12, 2.18), Vector3(0.3, 0.19, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
 	box(car, local_pos(0, 0.68, 1.62), Vector3(0.34, 0.44, 0.85), interior)
 	var eye: Dictionary = car_data["eye_point_m"]
@@ -310,22 +315,23 @@ func _build_car() -> Node3D:
 		box(car, local_pos(seat_x, 0.62, eye_fwd - 0.28), Vector3(0.56, 0.16, 0.55), interior)
 		box(car, local_pos(seat_x, 1.0, eye_fwd - 0.58), Vector3(0.56, 0.78, 0.16),
 			interior, Vector3(deg_to_rad(10.0), 0, 0))
-	box(car, local_pos(0, 0.95, 0.05), Vector3(width * 0.85, 0.7, 0.18), interior)
+	box(car, local_pos(0, 0.82, 0.05), Vector3(width * 0.85, 0.48, 0.18), interior)
 	# Steering wheel (right-hand drive), torus + spokes, tilts toward driver.
 	steering_wheel_node = Node3D.new()
-	steering_wheel_node.position = local_pos(eye_x, 0.97, eye_fwd + 0.44)
+	steering_wheel_node.position = local_pos(eye_x, 0.98, eye_fwd + 0.46)
 	steering_wheel_node.rotation.x = deg_to_rad(-18.0)
 	car.add_child(steering_wheel_node)
 	var torus := MeshInstance3D.new()
 	var torus_mesh := TorusMesh.new()
-	torus_mesh.inner_radius = 0.165
-	torus_mesh.outer_radius = 0.19
-	torus_mesh.material = mat(Color(0.16, 0.16, 0.18), 0.8)
+	torus_mesh.inner_radius = 0.16
+	torus_mesh.outer_radius = 0.178
+	torus_mesh.material = mat(Color(0.28, 0.28, 0.32), 0.8)
 	torus.mesh = torus_mesh
 	torus.rotation.x = PI * 0.5  # TorusMesh lies flat (XZ); stand it up facing the driver
 	steering_wheel_node.add_child(torus)
-	box(steering_wheel_node, Vector3.ZERO, Vector3(0.34, 0.045, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
-	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.05, 0.18, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
+	box(steering_wheel_node, Vector3.ZERO, Vector3(0.32, 0.04, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
+	box(steering_wheel_node, Vector3(0, 0, 0.01), Vector3(0.13, 0.1, 0.05), mat(Color(0.34, 0.34, 0.38), 0.7))
+	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.045, 0.17, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
 	# Soft cabin fill light so the interior is not pitch black (daylight through glass).
 	var cabin_light := OmniLight3D.new()
 	cabin_light.position = local_pos(0, 1.45, 1.2)
@@ -499,13 +505,13 @@ func _build_hud() -> void:
 	# Top-right: controls help, readable size.
 	var help_panel := _panel(layer)
 	help_label = Label.new()
-	help_label.add_theme_font_size_override("font_size", 21)
+	help_label.add_theme_font_size_override("font_size", 18)
 	help_label.text = "W/S アクセル/ブレーキ　A/D ハンドル
 Sを踏みながら F: D方向 / R: P方向
 Q/E ウインカー　X ハザード　Space サイドブレーキ
 クリック→マウス首振り（Esc解除）
 F1 四隅　F2 予測進路　F3 俯瞰　M ミラー
-C 視角校正　T リセット"
+C 視角校正　H ヘルプ　T リセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -536,14 +542,15 @@ func _layout_hud() -> void:
 		dash.position = Vector2(16 * u, size.y - dash.size.y - 16 * u)
 		var help_panel: PanelContainer = hud_panels[1]
 		help_panel.reset_size()
-		help_panel.position = Vector2(size.x - help_panel.size.x - 16 * u, 16 * u)
+		help_panel.visible = show_help
+		help_panel.position = Vector2(16 * u, 16 * u)
 	if message_label:
 		message_label.reset_size()
 		message_label.position = Vector2((size.x - message_label.size.x) * 0.5, size.y - 64 * u)
 	if calib_panel:
 		calib_panel.visible = show_calib
 		calib_panel.reset_size()
-		calib_panel.position = Vector2(16 * u, 120 * u)
+		calib_panel.position = Vector2(16 * u, size.y * 0.34)
 	# Mirrors: rear top-centre, door mirrors at left/right edges, mid-lower height.
 	if mirror_rects.size() == 3:
 		var rw: float = 300 * u
@@ -551,10 +558,13 @@ func _layout_hud() -> void:
 		mirror_rects[0].size = Vector2(rw, 98 * u)
 		var dw: float = 250 * u
 		var dh: float = 160 * u
-		mirror_rects[1].position = Vector2(12 * u, size.y * 0.52)
+		mirror_rects[1].position = Vector2(12 * u, size.y * 0.4)
 		mirror_rects[1].size = Vector2(dw, dh)
-		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.52)
+		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.4)
 		mirror_rects[2].size = Vector2(dw, dh)
+		for i in range(3):
+			mirror_borders[i].position = mirror_rects[i].position - Vector2(4, 4)
+			mirror_borders[i].size = mirror_rects[i].size + Vector2(8, 8)
 
 func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float) -> void:
 	var viewport := SubViewport.new()
@@ -567,6 +577,10 @@ func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_
 	cam.near = 0.05
 	cam.far = 300.0
 	viewport.add_child(cam)
+	var border := ColorRect.new()
+	border.color = Color(0.08, 0.09, 0.11)
+	layer.add_child(border)
+	mirror_borders.append(border)
 	var tex := TextureRect.new()
 	tex.texture = viewport.get_texture()
 	tex.position = rect.position
@@ -587,13 +601,14 @@ func _build_mirrors() -> void:
 	# Rear-view mirror (top centre) and door mirrors (left/right edges).
 	# _layout_hud() re-anchors them to the actual window size.
 	# These are real rendered views from cameras at the mirror positions.
-	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.48, 2.07), Vector3(0, -0.06, 1), 55.0)
+	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.52, 1.95), Vector3(0, -0.1, 1), 50.0)
 	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-half_w - 0.09, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
 	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(half_w + 0.09, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
 		mirror_rects[i].visible = mirrors_on and not overhead_view
+		mirror_borders[i].visible = mirror_rects[i].visible
 		if not mirrors_on:
 			continue
 		var def: Dictionary = mirror_defs[i]
@@ -639,7 +654,10 @@ func _input(event: InputEvent) -> void:
 			KEY_T:
 				model.reset()
 				head_yaw = 0.0
-				head_pitch = 0.0
+				head_pitch = deg_to_rad(-4.0)
+			KEY_H:
+				show_help = not show_help
+				_layout_hud()
 			KEY_C:
 				show_calib = not show_calib
 				_layout_hud()
@@ -678,7 +696,7 @@ func _process(delta: float) -> void:
 	frame_count += 1
 	if frame_count == 3:
 		_layout_hud()
-	if screenshot_path != "" and frame_count == 45:
+	if screenshot_path != "" and frame_count == 14:
 		var img: Image = get_viewport().get_texture().get_image()
 		img.save_png(screenshot_path)
 		print("screenshot saved: ", screenshot_path)
