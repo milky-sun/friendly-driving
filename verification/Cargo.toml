@@ -1,0 +1,10 @@
+[package]
+name = "friendly-driving-verification"
+version = "0.1.0"
+edition = "2021"
+description = "Reference calculations for the driving simulator. Authoritative formulas; GDScript is checked against these."
+license = "MIT"
+
+[dependencies]
+# Intentionally dependency-free: the shared car JSON is parsed with a tiny
+# extractor so this crate builds anywhere cargo exists, with no network.

@@ -1,0 +1,639 @@
+extends Node3D
+## M1: car + driver's-seat view. Scene is built from code so it stays reviewable as text.
+## World is 1:1 metres. Car origin = rear-axle centre at ground level.
+## Car-local convention in data: x = right, forward = metres ahead of rear axle.
+## Godot conversion: local Vector3(x, y, -forward).
+
+const VehicleModelScript := preload("res://scripts/vehicle_model.gd")
+
+var car_data: Dictionary
+var display_cfg: Dictionary
+var model: RefCounted
+
+var car_node: Node3D
+var driver_camera: Camera3D
+var overhead_camera: Camera3D
+var steering_wheel_node: Node3D
+var front_wheel_pivots: Array[Node3D] = []
+var wheel_spinners: Array[Node3D] = []
+var indicator_lamps: Dictionary = {}
+var brake_lamps: Array[MeshInstance3D] = []
+
+var head_yaw: float = 0.0    # + = look left, human neck range
+var head_pitch: float = 0.0  # + = look up
+var viewing_distance_m: float
+var display_height_m: float
+
+var indicator: int = 0  # -1 right, 0 off, +1 left
+var hazard: bool = false
+var blink_time: float = 0.0
+
+var assist_corners: bool = false
+var assist_path: bool = false
+var overhead_view: bool = false
+var mirrors_on: bool = true
+var corner_markers: Array[MeshInstance3D] = []
+var path_mesh_instance: MeshInstance3D
+
+var hud_label: Label
+var message_label: Label
+var mirror_rects: Array[TextureRect] = []
+var mirror_cameras: Array[Camera3D] = []
+var mirror_defs: Array[Dictionary] = []
+var screenshot_path: String = ""
+var frame_count: int = 0
+var hold_demo_steering: bool = false
+
+func load_json(path: String) -> Dictionary:
+	var text: String = FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Dictionary:
+		return parsed
+	push_error("Failed to parse JSON: " + path)
+	return {}
+
+func _ready() -> void:
+	car_data = load_json("res://data/cars/sienta_class.json")
+	display_cfg = load_json("res://data/display_calibration.json")
+	display_height_m = float(display_cfg["display_height_m"])
+	viewing_distance_m = float(display_cfg["viewing_distance_m"])
+	model = VehicleModelScript.new(car_data)
+
+	_build_environment()
+	_build_ground()
+	car_node = _build_car()
+	add_child(car_node)
+	_build_cameras()
+	_build_assists()
+	_build_hud()
+	_build_mirrors()
+	_apply_fov()
+	_update_car_transform()
+
+	if "--self-test" in OS.get_cmdline_user_args():
+		var ok: bool = _run_self_test()
+		get_tree().quit(0 if ok else 1)
+	# Dev/QA: --screenshot=/tmp/out.png [--overhead] [--assists]
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--screenshot="):
+			screenshot_path = arg.trim_prefix("--screenshot=")
+	if "--overhead" in OS.get_cmdline_user_args():
+		overhead_view = true
+		overhead_camera.current = true
+		driver_camera.current = false
+	if "--assists" in OS.get_cmdline_user_args():
+		assist_corners = true
+		assist_path = true
+		hold_demo_steering = true
+	if "--look-down" in OS.get_cmdline_user_args():
+		head_pitch = deg_to_rad(-24.0)
+
+# ---------------------------------------------------------------- materials / primitives
+
+func mat(color: Color, roughness: float = 0.85) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = roughness
+	return m
+
+func unshaded(color: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.albedo_color = color
+	return m
+
+func box(parent: Node, pos: Vector3, size: Vector3, material: Material, rot: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	mesh.material = material
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+func cylinder(parent: Node, pos: Vector3, radius: float, height: float, material: Material, rot: Vector3 = Vector3.ZERO, top_radius: float = -1.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius if top_radius < 0.0 else top_radius
+	mesh.bottom_radius = radius
+	mesh.height = height
+	mesh.radial_segments = 20
+	mesh.material = material
+	mi.mesh = mesh
+	mi.position = pos
+	mi.rotation = rot
+	parent.add_child(mi)
+	return mi
+
+func local_pos(x: float, y: float, forward: float) -> Vector3:
+	return Vector3(x, y, -forward)
+
+# ---------------------------------------------------------------- world
+
+func _build_environment() -> void:
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.55, 0.7, 0.85)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.75, 0.8, 0.85)
+	e.ambient_light_energy = 0.95
+	env.environment = e
+	add_child(env)
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
+	sun.shadow_enabled = true
+	add_child(sun)
+
+func _build_ground() -> void:
+	var ground_mat := mat(Color(0.42, 0.44, 0.46))
+	box(self, Vector3(0, -0.05, 0), Vector3(220, 0.1, 220), ground_mat)
+	# 5 m grid lines for scale reference.
+	var line_mat := mat(Color(0.55, 0.57, 0.59))
+	for i in range(-20, 21):
+		var p: float = float(i) * 5.0
+		box(self, Vector3(p, 0.005, 0), Vector3(0.06, 0.01, 200), line_mat)
+		box(self, Vector3(0, 0.005, p), Vector3(200, 0.01, 0.06), line_mat)
+	# Parking bays 2.5 x 5.0 m along the right side (x = +8), openings facing -x.
+	var white := unshaded(Color(0.95, 0.95, 0.95))
+	for b in range(6):
+		var z0: float = -15.0 + float(b) * 2.5
+		box(self, Vector3(10.5, 0.01, z0), Vector3(5.0, 0.012, 0.12), white)
+		box(self, Vector3(13.0, 0.01, z0 + 1.25), Vector3(0.12, 0.012, 2.5), white)
+	box(self, Vector3(10.5, 0.01, 0.0), Vector3(5.0, 0.012, 0.12), white)
+	# Centre line of a straight ahead (car starts facing -Z).
+	for i in range(14):
+		box(self, Vector3(0, 0.01, -8.0 - float(i) * 6.0), Vector3(0.15, 0.012, 3.0), white)
+	# Cones: a 2.2 m width gate ahead, plus a slalom. Visual only in M1 (collision is M2).
+	_make_cone(Vector3(-1.1, 0, -18))
+	_make_cone(Vector3(1.1, 0, -18))
+	for i in range(5):
+		_make_cone(Vector3(0, 0, -28.0 - float(i) * 8.0))
+	_make_cone(Vector3(-3.5, 0, -6))
+	_make_cone(Vector3(3.5, 0, 6))
+	# Scale-reference buildings / blocks.
+	var wall := mat(Color(0.72, 0.68, 0.62))
+	var wall2 := mat(Color(0.6, 0.65, 0.7))
+	box(self, Vector3(-18, 4, -25), Vector3(14, 8, 10), wall)
+	box(self, Vector3(20, 6, -45), Vector3(16, 12, 12), wall2)
+	box(self, Vector3(-22, 3, 15), Vector3(12, 6, 10), wall2)
+	box(self, Vector3(18, 2.5, 18), Vector3(10, 5, 8), wall)
+
+func _make_cone(pos: Vector3) -> void:
+	var orange := mat(Color(0.95, 0.4, 0.08))
+	cylinder(self, pos + Vector3(0, 0.35, 0), 0.18, 0.7, orange, Vector3.ZERO, 0.03)
+	cylinder(self, pos + Vector3(0, 0.38, 0), 0.115, 0.14, unshaded(Color.WHITE), Vector3.ZERO, 0.09)
+	box(self, pos + Vector3(0, 0.02, 0), Vector3(0.38, 0.04, 0.38), orange)
+
+# ---------------------------------------------------------------- car
+
+func _build_car() -> Node3D:
+	var d: Dictionary = car_data["dimensions_m"]
+	var length: float = float(d["length_m"])
+	var width: float = float(d["width_m"])
+	var height: float = float(d["height_m"])
+	var wheelbase: float = float(d["wheelbase_m"])
+	var front_over: float = float(d["front_overhang_m"])
+	var rear_over: float = float(d["rear_overhang_m"])
+	var track: float = float(d["track_m"])
+	var tire_r: float = float(d["tire_radius_m"])
+	var tire_w: float = float(d["tire_width_m"])
+	var front_bumper: float = wheelbase + front_over   # forward from rear axle
+	var centre_fwd: float = (front_bumper - rear_over) * 0.5
+
+	var car := Node3D.new()
+	car.name = "Car"
+	var body_mat := mat(Color(0.75, 0.78, 0.82), 0.35)
+	var dark := mat(Color(0.12, 0.12, 0.14), 0.9)
+	var interior := unshaded(Color(0.42, 0.42, 0.46))
+	var glass := StandardMaterial3D.new()
+	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass.albedo_color = Color(0.6, 0.8, 0.9, 0.16)
+	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
+	glass.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	# Lower body: full length/width silhouette, top at beltline ~0.98 m, but the
+	# cabin is hollow (floor + door panels) so the interior reads correctly.
+	var front_clip_len: float = front_bumper - 2.35
+	box(car, local_pos(0, 0.58, 2.35 + front_clip_len * 0.5), Vector3(width, 0.8, front_clip_len), body_mat)
+	var rear_clip_len: float = -0.35 + rear_over
+	box(car, local_pos(0, 0.58, -rear_over + rear_clip_len * 0.5), Vector3(width, 0.8, rear_clip_len), body_mat)
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * (width * 0.5 - 0.04), 0.58, 1.0), Vector3(0.08, 0.8, 2.7), body_mat)
+	box(car, local_pos(0, 0.42, 1.0), Vector3(width * 0.92, 0.08, 2.7), interior)
+	# Bonnet: sloped panel from windshield base down to the nose (estimate shape).
+	var bonnet_len: float = front_bumper - 2.35
+	box(car, local_pos(0, 0.97, 2.35 + bonnet_len * 0.5), Vector3(width * 0.92, 0.06, bonnet_len + 0.25),
+		body_mat, Vector3(deg_to_rad(7.0), 0, 0))
+	# Cabin: roof slab, pillars, door tops, rear panel. No solid box: the eye is inside.
+	var cabin_front: float = 2.35
+	var cabin_rear: float = -0.35
+	var cabin_len: float = cabin_front - cabin_rear
+	var cabin_centre: float = (cabin_front + cabin_rear) * 0.5
+	box(car, local_pos(0, height - 0.04, cabin_centre), Vector3(width * 0.94, 0.08, cabin_len), body_mat)
+	# A-pillars (slanted), B/C pillars (vertical). These create the real blind spots.
+	for side in [-1.0, 1.0]:
+		var x: float = side * (width * 0.5 - 0.05)
+		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.09, 0.85, 0.09),
+			body_mat, Vector3(deg_to_rad(-24.0), 0, 0))
+		box(car, local_pos(x, 1.3, 1.15), Vector3(0.08, 0.72, 0.08), body_mat)
+		box(car, local_pos(x, 1.3, cabin_rear + 0.1), Vector3(0.1, 0.72, 0.1), body_mat)
+		# Door upper frame rail.
+		box(car, local_pos(x, height - 0.1, cabin_centre), Vector3(0.07, 0.07, cabin_len), body_mat)
+	# Windshield + rear glass + side glass (very light tint, mostly for reflections of shape).
+	box(car, local_pos(0, 1.32, cabin_front - 0.16), Vector3(width * 0.9, 0.78, 0.02),
+		glass, Vector3(deg_to_rad(-24.0), 0, 0))
+	box(car, local_pos(0, 1.3, cabin_rear + 0.04), Vector3(width * 0.88, 0.66, 0.02), glass)
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, cabin_centre),
+			Vector3(0.02, 0.62, cabin_len * 0.92), glass)
+	# Dashboard, centre console, seats (simple), rear bench back.
+	box(car, local_pos(0, 0.98, 2.22), Vector3(width * 0.92, 0.2, 0.38), interior)
+	box(car, local_pos(0, 0.72, 1.55), Vector3(0.34, 0.5, 0.9), interior)
+	var eye: Dictionary = car_data["eye_point_m"]
+	var eye_x: float = float(eye["eye_lateral_m"])
+	var eye_fwd: float = float(eye["eye_forward_from_rear_axle_m"])
+	for seat_x in [eye_x, -eye_x]:
+		box(car, local_pos(seat_x, 0.62, eye_fwd - 0.28), Vector3(0.56, 0.16, 0.55), interior)
+		box(car, local_pos(seat_x, 1.0, eye_fwd - 0.58), Vector3(0.56, 0.78, 0.16),
+			interior, Vector3(deg_to_rad(10.0), 0, 0))
+	box(car, local_pos(0, 0.95, 0.05), Vector3(width * 0.85, 0.7, 0.18), interior)
+	# Steering wheel (right-hand drive), torus + spokes, tilts toward driver.
+	steering_wheel_node = Node3D.new()
+	steering_wheel_node.position = local_pos(eye_x, 1.05, eye_fwd + 0.38)
+	steering_wheel_node.rotation.x = deg_to_rad(-18.0)
+	car.add_child(steering_wheel_node)
+	var torus := MeshInstance3D.new()
+	var torus_mesh := TorusMesh.new()
+	torus_mesh.inner_radius = 0.165
+	torus_mesh.outer_radius = 0.19
+	torus_mesh.material = unshaded(Color(0.07, 0.07, 0.09))
+	torus.mesh = torus_mesh
+	torus.rotation.x = PI * 0.5  # TorusMesh lies flat (XZ); stand it up facing the driver
+	steering_wheel_node.add_child(torus)
+	box(steering_wheel_node, Vector3.ZERO, Vector3(0.34, 0.045, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
+	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.05, 0.18, 0.04), unshaded(Color(0.12, 0.12, 0.14)))
+	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
+	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.26, 0.09, 0.03), dark)
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(side * (width * 0.5 + 0.09), 1.14, cabin_front - 0.12),
+			Vector3(0.2, 0.13, 0.06), body_mat)
+	# Lamps: indicators (front/rear, both sides), brake lamps, headlamps.
+	for side in [-1.0, 1.0]:
+		var key: String = "left" if side < 0.0 else "right"
+		# Note: car's left is x negative in data coordinates (x = right).
+		var front_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.82, front_bumper - 0.02),
+			Vector3(0.24, 0.1, 0.04), unshaded(Color(0.45, 0.25, 0.05)))
+		var rear_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.92, -rear_over + 0.02),
+			Vector3(0.24, 0.1, 0.04), unshaded(Color(0.45, 0.25, 0.05)))
+		indicator_lamps[key] = [front_lamp, rear_lamp]
+		box(car, local_pos(side * (width * 0.5 - 0.32), 0.8, front_bumper - 0.02),
+			Vector3(0.3, 0.12, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
+		var brake := box(car, local_pos(side * (width * 0.5 - 0.38), 0.92, -rear_over + 0.02),
+			Vector3(0.26, 0.11, 0.04), unshaded(Color(0.4, 0.05, 0.05)))
+		brake_lamps.append(brake)
+	# Wheels.
+	var wheel_mat := mat(Color(0.08, 0.08, 0.09), 0.95)
+	var hub_mat := mat(Color(0.65, 0.67, 0.7), 0.4)
+	for axle_fwd in [wheelbase, 0.0]:
+		for side in [-1.0, 1.0]:
+			var pivot := Node3D.new()
+			pivot.position = local_pos(side * track * 0.5, tire_r, axle_fwd)
+			car.add_child(pivot)
+			var spinner := Node3D.new()
+			pivot.add_child(spinner)
+			cylinder(spinner, Vector3.ZERO, tire_r, tire_w, wheel_mat, Vector3(0, 0, PI * 0.5))
+			cylinder(spinner, Vector3(side * tire_w * 0.51, 0, 0), tire_r * 0.55, 0.02, hub_mat, Vector3(0, 0, PI * 0.5))
+			wheel_spinners.append(spinner)
+			if axle_fwd > 0.0:
+				front_wheel_pivots.append(pivot)
+	return car
+
+func _build_cameras() -> void:
+	driver_camera = Camera3D.new()
+	driver_camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	driver_camera.near = 0.05
+	driver_camera.far = 300.0
+	add_child(driver_camera)
+	driver_camera.current = true
+	overhead_camera = Camera3D.new()
+	overhead_camera.fov = 50.0
+	overhead_camera.far = 300.0
+	add_child(overhead_camera)
+
+func _apply_fov() -> void:
+	# Geometrically calibrated vertical FOV. Narrow on a laptop: that is correct.
+	var vfov: float = rad_to_deg(2.0 * atan((display_height_m * 0.5) / viewing_distance_m))
+	driver_camera.fov = clampf(vfov, 5.0, 120.0)
+
+# ---------------------------------------------------------------- assists / HUD / mirrors
+
+func _build_assists() -> void:
+	# Training overlays only. Off by default; they never change the car or the view.
+	for i in range(4):
+		var s := MeshInstance3D.new()
+		var mesh := SphereMesh.new()
+		mesh.radius = 0.07
+		mesh.height = 0.14
+		mesh.material = unshaded(Color(1.0, 0.2, 0.6))
+		s.mesh = mesh
+		s.visible = false
+		add_child(s)
+		corner_markers.append(s)
+	path_mesh_instance = MeshInstance3D.new()
+	var empty_path := ImmediateMesh.new()
+	empty_path.surface_begin(Mesh.PRIMITIVE_LINES, unshaded(Color.CYAN))
+	empty_path.surface_add_vertex(Vector3.ZERO)
+	empty_path.surface_add_vertex(Vector3.ZERO)
+	empty_path.surface_end()
+	path_mesh_instance.mesh = empty_path
+	path_mesh_instance.visible = false
+	add_child(path_mesh_instance)
+
+func corner_local_positions() -> Array[Vector3]:
+	var d: Dictionary = car_data["dimensions_m"]
+	var half_w: float = float(d["width_m"]) * 0.5
+	var front: float = float(d["wheelbase_m"]) + float(d["front_overhang_m"])
+	var rear: float = -float(d["rear_overhang_m"])
+	return [
+		Vector3(-half_w, 0.05, -front), Vector3(half_w, 0.05, -front),
+		Vector3(-half_w, 0.05, -rear), Vector3(half_w, 0.05, -rear),
+	]
+
+func _update_assists() -> void:
+	var corners: Array[Vector3] = corner_local_positions()
+	for i in range(4):
+		corner_markers[i].visible = assist_corners
+		corner_markers[i].global_position = car_node.global_transform * corners[i]
+	path_mesh_instance.visible = assist_path
+	if not assist_path:
+		return
+	# Predicted path: simulate the same bicycle model 4 s ahead at current steering,
+	# drawing centre + both front-corner trajectories.
+	var im := ImmediateMesh.new()
+	var material := unshaded(Color(0.2, 0.9, 1.0))
+	var tracks: Array = [[], [], []]
+	var pos: Vector3 = model.position
+	var heading: float = model.heading
+	var speed: float = model.speed if absf(model.speed) > 0.3 else (1.1 if model.gear() != "R" else -0.8)
+	var dt: float = 0.1
+	for step_i in range(41):
+		var basis_y := Basis(Vector3.UP, heading)
+		var pts: Array[Vector3] = [pos, pos + basis_y * corners[0], pos + basis_y * corners[1]]
+		for t in range(3):
+			tracks[t].append(pts[t] + Vector3(0, 0.03, 0))
+		var yaw_rate: float = speed / model.wheelbase * tan(model.steering_angle)
+		var mid: float = heading + yaw_rate * dt * 0.5
+		pos += Vector3(-sin(mid), 0, -cos(mid)) * speed * dt
+		heading += yaw_rate * dt
+	im.surface_begin(Mesh.PRIMITIVE_LINES, material)
+	for t in range(3):
+		var pts: Array = tracks[t]
+		for i in range(pts.size() - 1):
+			im.surface_add_vertex(pts[i])
+			im.surface_add_vertex(pts[i + 1])
+	im.surface_end()
+	path_mesh_instance.mesh = im
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	hud_label = Label.new()
+	hud_label.position = Vector2(16, 110)
+	hud_label.add_theme_font_size_override("font_size", 22)
+	hud_label.add_theme_color_override("font_shadow_color", Color.BLACK)
+	hud_label.add_theme_constant_override("shadow_offset_x", 2)
+	hud_label.add_theme_constant_override("shadow_offset_y", 2)
+	layer.add_child(hud_label)
+	message_label = Label.new()
+	message_label.position = Vector2(16, 640)
+	message_label.add_theme_font_size_override("font_size", 20)
+	message_label.add_theme_color_override("font_color", Color(1.0, 0.85, 0.3))
+	layer.add_child(message_label)
+	var help := Label.new()
+	help.position = Vector2(880, 110)
+	help.add_theme_font_size_override("font_size", 15)
+	help.text = "W/S: アクセル/ブレーキ  A/D: ハンドル\nSを踏みながら F: D方向へ / R: P方向へ\nQ/E: ウインカー  X: ハザード  Space: サイドブレーキ\nクリック: マウス首振り (Escで解除)\nF1: 四隅マーカー  F2: 予測進路  F3: 俯瞰  M: ミラー\n+/-: 視聴距離調整  T: リセット"
+	layer.add_child(help)
+
+func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float) -> void:
+	var viewport := SubViewport.new()
+	viewport.size = Vector2i(int(rect.size.x), int(rect.size.y))
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.own_world_3d = false
+	add_child(viewport)
+	var cam := Camera3D.new()
+	cam.fov = fov
+	cam.near = 0.05
+	cam.far = 300.0
+	viewport.add_child(cam)
+	var tex := TextureRect.new()
+	tex.texture = viewport.get_texture()
+	tex.position = rect.position
+	tex.size = rect.size
+	tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex.stretch_mode = TextureRect.STRETCH_SCALE
+	layer.add_child(tex)
+	mirror_rects.append(tex)
+	mirror_cameras.append(cam)
+	mirror_defs.append({"offset": local_offset, "dir": local_dir})
+
+func _build_mirrors() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 2
+	add_child(layer)
+	var d: Dictionary = car_data["dimensions_m"]
+	var half_w: float = float(d["width_m"]) * 0.5
+	# Rear-view mirror (top centre) and door mirrors (bottom corners).
+	# These are real rendered views from cameras at the mirror positions.
+	_make_mirror(layer, Rect2(480, 8, 320, 92), local_pos(0, 1.48, 2.07), Vector3(0, -0.06, 1), 55.0)
+	_make_mirror(layer, Rect2(8, 560, 230, 150), local_pos(-half_w - 0.09, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
+	_make_mirror(layer, Rect2(1042, 560, 230, 150), local_pos(half_w + 0.09, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
+
+func _update_mirrors() -> void:
+	for i in range(mirror_cameras.size()):
+		mirror_rects[i].visible = mirrors_on and not overhead_view
+		if not mirrors_on:
+			continue
+		var def: Dictionary = mirror_defs[i]
+		var pos: Vector3 = car_node.global_transform * (def["offset"] as Vector3)
+		var dir: Vector3 = (car_node.global_transform.basis * (def["dir"] as Vector3)).normalized()
+		mirror_cameras[i].global_transform = Transform3D(Basis.looking_at(dir, Vector3.UP), pos)
+
+# ---------------------------------------------------------------- input / frame update
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		# Mouse = head-look. Human neck range, not a free camera.
+		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-115.0), deg_to_rad(115.0))
+		head_pitch = clampf(head_pitch - event.relative.y * 0.0022, deg_to_rad(-38.0), deg_to_rad(28.0))
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_ESCAPE:
+				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			KEY_F:
+				model.request_shift(1)
+			KEY_R:
+				model.request_shift(-1)
+			KEY_Q:
+				indicator = 0 if indicator == 1 else 1
+				hazard = false
+			KEY_E:
+				indicator = 0 if indicator == -1 else -1
+				hazard = false
+			KEY_X:
+				hazard = not hazard
+			KEY_F1:
+				assist_corners = not assist_corners
+			KEY_F2:
+				assist_path = not assist_path
+			KEY_F3:
+				overhead_view = not overhead_view
+				overhead_camera.current = overhead_view
+				driver_camera.current = not overhead_view
+			KEY_M:
+				mirrors_on = not mirrors_on
+			KEY_T:
+				model.reset()
+				head_yaw = 0.0
+				head_pitch = 0.0
+			KEY_EQUAL, KEY_KP_ADD:
+				viewing_distance_m = clampf(viewing_distance_m - 0.05, 0.25, 2.0)
+				_apply_fov()
+			KEY_MINUS, KEY_KP_SUBTRACT:
+				viewing_distance_m = clampf(viewing_distance_m + 0.05, 0.25, 2.0)
+				_apply_fov()
+
+func _process(delta: float) -> void:
+	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)) else 0.0
+	var brake: float = 1.0 if (Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) else 0.0
+	var steer: float = 0.0
+	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+		steer += 1.0
+	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+		steer -= 1.0
+	model.parking_brake = Input.is_key_pressed(KEY_SPACE)
+	model.step(delta, throttle, brake, steer)
+	if hold_demo_steering:
+		model.steering_angle = deg_to_rad(20.0)
+	blink_time += delta
+	_update_car_transform()
+	_update_camera()
+	_update_mirrors()
+	_update_assists()
+	_update_lamps()
+	_update_hud()
+	frame_count += 1
+	if screenshot_path != "" and frame_count == 45:
+		var img: Image = get_viewport().get_texture().get_image()
+		img.save_png(screenshot_path)
+		print("screenshot saved: ", screenshot_path)
+		print("camera pos ", driver_camera.global_position, " wheel pos ", steering_wheel_node.global_position)
+		get_tree().quit(0)
+
+func _update_car_transform() -> void:
+	car_node.position = model.position
+	car_node.rotation.y = model.heading
+	for pivot in front_wheel_pivots:
+		pivot.rotation.y = model.steering_angle
+	var tire_r: float = float(car_data["dimensions_m"]["tire_radius_m"])
+	for spinner in wheel_spinners:
+		spinner.rotation.x -= model.speed / tire_r * get_process_delta_time()
+	# Steering wheel visual: rotate about its own axis (child torus is in XY plane).
+	steering_wheel_node.rotation.z = deg_to_rad(model.steering_wheel_angle_deg())
+
+func _update_camera() -> void:
+	var eye: Dictionary = car_data["eye_point_m"]
+	var eye_local := local_pos(float(eye["eye_lateral_m"]), float(eye["eye_height_m"]),
+		float(eye["eye_forward_from_rear_axle_m"]))
+	# Neck pivot slightly behind/below the eye: turning the head moves the eye a little,
+	# which is how you lean to see around the A-pillar in a real car.
+	var neck_local: Vector3 = eye_local + Vector3(0, -0.08, 0.12)
+	var head_basis := Basis(Vector3.UP, head_yaw) * Basis(Vector3.RIGHT, head_pitch)
+	var eye_offset: Vector3 = head_basis * (eye_local - neck_local)
+	var eye_world: Vector3 = car_node.global_transform * (neck_local + eye_offset)
+	var look_dir: Vector3 = (car_node.global_transform.basis * head_basis * Vector3(0, 0, -1)).normalized()
+	var up: Vector3 = (car_node.global_transform.basis * head_basis * Vector3.UP).normalized()
+	driver_camera.global_transform = Transform3D(Basis.looking_at(look_dir, up), eye_world)
+	if overhead_view:
+		var centre: Vector3 = car_node.global_transform * local_pos(0, 0, 1.45)
+		overhead_camera.global_transform = Transform3D(
+			Basis.looking_at(Vector3.DOWN, Vector3(0, 0, -1)), centre + Vector3(0, 26, 0))
+
+func _update_lamps() -> void:
+	var blink_on: bool = fmod(blink_time, 0.9) < 0.5
+	for key in indicator_lamps.keys():
+		var active: bool = hazard or (indicator == 1 and key == "left") or (indicator == -1 and key == "right")
+		var color := Color(1.0, 0.6, 0.05) if (active and blink_on) else Color(0.45, 0.25, 0.05)
+		for lamp in indicator_lamps[key]:
+			(lamp as MeshInstance3D).material_override = unshaded(color)
+	var brake_color := Color(1.0, 0.1, 0.1) if model.brake_pedal > 0.05 else Color(0.4, 0.05, 0.05)
+	for lamp in brake_lamps:
+		lamp.material_override = unshaded(brake_color)
+
+func _update_hud() -> void:
+	var kmh: float = model.speed * 3.6
+	var assists: String = "四隅:%s 予測進路:%s 俯瞰:%s" % [
+		"ON" if assist_corners else "off",
+		"ON" if assist_path else "off",
+		"ON" if overhead_view else "off"]
+	hud_label.text = "%5.1f km/h   ギア %s\nハンドル %6.0f°  舵角 %5.1f°\nアクセル %.0f%%  ブレーキ %.0f%%\nFOV %.1f° (画面高 %.0fcm / 距離 %.0fcm)\n補助 %s" % [
+		kmh, model.gear(), model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
+		model.throttle_pedal * 100.0, model.brake_pedal * 100.0,
+		driver_camera.fov, display_height_m * 100.0, viewing_distance_m * 100.0, assists]
+	message_label.text = model.last_shift_message
+
+# ---------------------------------------------------------------- self test (headless)
+
+func _run_self_test() -> bool:
+	var ok: bool = true
+	var m: RefCounted = VehicleModelScript.new(car_data)
+	# Shift without brake must be refused.
+	if m.request_shift(1):
+		ok = false
+		print("FAIL: shift without brake was accepted")
+	m.brake_pedal = 1.0
+	m.request_shift(1)  # P->R
+	m.request_shift(1)  # R->N
+	m.request_shift(1)  # N->D
+	if m.gear() != "D":
+		ok = false
+		print("FAIL: expected D, got ", m.gear())
+	# Creep: release brake, no throttle, car should roll forward slowly.
+	for i in range(180):
+		m.step(1.0 / 60.0, 0.0, 0.0, 0.0)
+	print("creep speed after 3s: %.3f m/s, position %s" % [m.speed, str(m.position)])
+	if m.speed < 0.5 or m.speed > 1.6:
+		ok = false
+		print("FAIL: creep speed out of expected range")
+	# Full-lock turning radius (rear-axle centre) vs theory L / tan(delta).
+	var d: Dictionary = car_data["dimensions_m"]
+	var delta_max: float = deg_to_rad(float(car_data["steering"]["max_road_wheel_angle_deg"]))
+	var radius: float = float(d["wheelbase_m"]) / tan(delta_max)
+	print("min turning radius (rear axle centre): %.3f m" % radius)
+	var m2: RefCounted = VehicleModelScript.new(car_data)
+	m2.brake_pedal = 1.0
+	m2.request_shift(1)
+	m2.request_shift(1)
+	m2.request_shift(1)
+	m2.steering_angle = delta_max
+	m2.speed = 1.0
+	var steps: int = 0
+	while m2.heading < PI * 0.5 and steps < 60 * 30:
+		m2.speed = 1.0  # hold speed; steering held at full lock by direct set
+		m2.steering_angle = delta_max
+		m2.step(1.0 / 60.0, 0.0, 0.0, 1.0)
+		steps += 1
+	print("quarter turn: heading %.3f rad, pos %s, steps %d" % [m2.heading, str(m2.position), steps])
+	# After a quarter turn left from facing -Z, rear axle should be near (-R, -R).
+	if absf(m2.position.x + radius) > 0.35 or absf(m2.position.z + radius) > 0.35:
+		ok = false
+		print("FAIL: quarter-turn position does not match turning radius")
+	var vfov: float = rad_to_deg(2.0 * atan((display_height_m * 0.5) / viewing_distance_m))
+	print("calibrated vertical FOV: %.2f deg (display %.3f m, distance %.3f m)" % [vfov, display_height_m, viewing_distance_m])
+	print("SELF-TEST ", "PASS" if ok else "FAIL")
+	return ok
