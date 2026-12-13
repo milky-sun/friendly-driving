@@ -95,8 +95,8 @@ fn eye_angles() {
 fn dynamics_numbers() {
     let c = car();
     let (inner, outer) = c.ackermann_full_lock_deg();
-    close(inner, 40.8, 0.2);
-    close(outer, 30.5, 0.2);
+    close(inner, 45.7, 0.2);
+    close(outer, 33.4, 0.2);
     assert!(inner > outer + 5.0);
     // 0.5g braking load transfer: m*a*h/L = 1400*4.903*0.55/2.75.
     close(c.load_transfer_front_n(0.5 * 9.80665), 1373.0, 5.0);

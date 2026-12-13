@@ -23,7 +23,18 @@ pub struct CarData {
     pub eye_forward_from_rear_axle_m: f64,
     pub max_road_wheel_angle_deg: f64,
     pub max_brake_decel_m_s2: f64,
+    pub mass_kg: f64,
+    pub front_weight_fraction: f64,
+    pub cg_height_m: f64,
+    pub mu_dry_asphalt: f64,
+    pub mu_wet_asphalt: f64,
+    pub rolling_resistance_coeff: f64,
+    pub steering_inertia: f64,
+    pub steering_damping: f64,
+    pub aligning_stiffness_high: f64,
 }
+
+pub const G: f64 = 9.80665;
 
 /// Extract a numeric value for `"key": <number>` from JSON text.
 /// Keys in the shared car file are unique, which this relies on.
