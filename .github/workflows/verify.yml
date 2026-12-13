@@ -1,0 +1,18 @@
+name: verify
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verification:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust reference calculations
+        working-directory: verification
+        run: cargo test
+
+      - name: Python mirror (same calculations)
+        run: python3 verification/python/verify.py
