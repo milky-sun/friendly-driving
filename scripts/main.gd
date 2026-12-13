@@ -31,7 +31,8 @@ var blink_time: float = 0.0
 var assist_corners: bool = false
 var assist_path: bool = false
 var overhead_view: bool = false
-var mirrors_on: bool = true
+var mirror_mode: int = 1  # M cycles: 0=physical mirrors only, 1=physical+HUD aid, 2=off
+var mirrors_on: bool = true  # legacy QA flag (--no-mirrors sets mode 2)
 var corner_markers: Array[MeshInstance3D] = []
 var path_mesh_instance: MeshInstance3D
 
@@ -49,6 +50,14 @@ var mirror_rects: Array[TextureRect] = []
 var mirror_borders: Array[ColorRect] = []
 var mirror_cameras: Array[Camera3D] = []
 var mirror_defs: Array[Dictionary] = []
+var physical_mirrors: Array[MeshInstance3D] = []
+var cluster_speed_needle: Node3D
+var cluster_tach_needle: Node3D
+var cluster_speed_label: Label3D
+var surface_label: Label
+var ground_material: StandardMaterial3D
+var surfaces: Array = []
+var surface_index := 0
 var screenshot_path: String = ""
 var fov_override_deg: float = 0.0  # QA only (--fov=45): FOV comparison shots; default stays calibrated
 # Human-vision FOV modes (docs/vision.md). G cycles. Calibrated is the default
@@ -59,7 +68,10 @@ const FOV_MODE_HFOV: Array[float] = [65.0, 0.0, 75.0]  # horizontal target; 0 = 
 var fov_mode: int = 0  # default: 標準 h65 (core field); 校正 is true 1:1 but only ~30-38deg h on a laptop
 var seat_fore_m: float = 0.0  # virtual seat fore/aft, +/-0.10 m (I/K)
 var seat_height_m: float = 0.0  # virtual seat height, +/-0.06 m (U/J)
-var quick_yaw: float = 0.0  # smoothed quick-look offset ([ ] hold, ~70 deg)
+var quick_yaw: float = 0.0  # instant quick-look offset: tap [ ] = 45 deg, keep holding = 90 deg
+var quick_held_s: float = 0.0
+var mouse_idle_s: float = 0.0  # auto-return gaze after 3 s without mouse movement
+var auto_return_on: bool = true  # L toggles
 var quick_look_qa: int = 0
 var vignette_on: bool = false  # N: peripheral dimming attention cue, off by default
 var vignette_rect: ColorRect
@@ -80,6 +92,10 @@ var drive_reverse_start_z: float = 0.0
 var drive_shots: Dictionary = {}
 var drive_telemetry_acc: float = 0.0
 var drive_waypoint: int = 0
+var brake_start_z: float = 0.0
+var dry_brake_dist: float = 0.0
+var wet_brake_dist: float = 0.0
+var brake_stage: int = 0
 
 func load_json(path: String) -> Dictionary:
 	var text: String = FileAccess.get_file_as_string(path)
@@ -98,6 +114,18 @@ func _ready() -> void:
 	seat_fore_m = clampf(float(display_cfg.get("seat_fore_m", 0.0)), -0.10, 0.10)
 	seat_height_m = clampf(float(display_cfg.get("seat_height_m", 0.0)), -0.06, 0.06)
 	model = VehicleModelScript.new(car_data)
+	var dyn0: Dictionary = car_data["dynamics"]
+	# Surface types (mu from shared JSON; ranges/sources in docs/physics.md).
+	surfaces = [
+		{"name": "アスファルト・乾", "mu": float(dyn0["mu_dry_asphalt"]), "color": Color(0.32, 0.35, 0.38)},
+		{"name": "アスファルト・湿", "mu": float(dyn0["mu_wet_asphalt"]), "color": Color(0.18, 0.21, 0.26)},
+		{"name": "コンクリート・乾", "mu": float(dyn0["mu_concrete_dry"]), "color": Color(0.56, 0.56, 0.53)},
+		{"name": "コンクリート・湿", "mu": float(dyn0["mu_concrete_wet"]), "color": Color(0.38, 0.39, 0.38)},
+		{"name": "土・乾", "mu": float(dyn0["mu_dirt_dry"]), "color": Color(0.46, 0.36, 0.24)},
+		{"name": "土・湿", "mu": float(dyn0["mu_dirt_wet"]), "color": Color(0.29, 0.22, 0.15)},
+		{"name": "砂利・乾", "mu": float(dyn0["mu_gravel_dry"]), "color": Color(0.44, 0.40, 0.34)},
+		{"name": "砂利・湿", "mu": float(dyn0["mu_gravel_wet"]), "color": Color(0.36, 0.33, 0.29)},
+	]
 
 	_build_environment()
 	_build_ground()
@@ -107,6 +135,8 @@ func _ready() -> void:
 	_build_assists()
 	_build_hud()
 	_build_mirrors()
+	_apply_surface(0)
+	model.last_shift_message = ""
 	_apply_fov()
 	_update_car_transform()
 
@@ -154,18 +184,25 @@ func _ready() -> void:
 		if arg.begins_with("--fov-mode="):  # QA only; does not persist
 			fov_mode = clampi(int(arg.trim_prefix("--fov-mode=")), 0, 2)
 			_apply_fov()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--surface="):  # QA only
+			_apply_surface(int(arg.trim_prefix("--surface=")))
 	if "--vignette" in OS.get_cmdline_user_args():  # QA only
 		vignette_on = true
-	if "--quick-look-left" in OS.get_cmdline_user_args():  # QA only: as if [ held
+	if "--quick-look-left" in OS.get_cmdline_user_args():  # QA only: as if [ tapped
 		quick_look_qa = 1
-		quick_yaw = deg_to_rad(70.0)
+		quick_yaw = deg_to_rad(45.0)
 	if "--quick-look-right" in OS.get_cmdline_user_args():
 		quick_look_qa = -1
-		quick_yaw = deg_to_rad(-70.0)
+		quick_yaw = deg_to_rad(-45.0)
+	if "--look-mirror" in OS.get_cmdline_user_args():  # glance up-right at physical mirrors
+		head_yaw = deg_to_rad(20.0)
+		head_pitch = deg_to_rad(13.0)
 	if fov_override_deg > 0.0:
 		driver_camera.fov = fov_override_deg
 	if "--no-mirrors" in OS.get_cmdline_user_args():
 		mirrors_on = false
+		mirror_mode = 2
 	if "--no-hud" in OS.get_cmdline_user_args():
 		for panel in hud_panels:
 			panel.visible = false
@@ -254,9 +291,22 @@ func _build_environment() -> void:
 	sun.shadow_enabled = true
 	add_child(sun)
 
+func _apply_surface(idx: int) -> void:
+	surface_index = wrapi(idx, 0, surfaces.size())
+	var surf: Dictionary = surfaces[surface_index]
+	model.surface_mu = float(surf["mu"])
+	if ground_material:
+		ground_material.albedo_color = surf["color"]
+	# Panel already shows the surface; only warn prominently on low-mu surfaces.
+	if model.surface_mu < 0.6:
+		model.last_shift_message = "路面: %s（μ=%.2f）制動距離↑" % [surf["name"], model.surface_mu]
+	else:
+		model.last_shift_message = ""
+
 func _build_ground() -> void:
 	box(self, Vector3(0, -0.08, 0), Vector3(400, 0.1, 400), mat(Color(0.3, 0.42, 0.28)))
-	var ground_mat := mat(Color(0.2, 0.21, 0.23))
+	ground_material = mat(Color(0.32, 0.35, 0.38))
+	var ground_mat := ground_material
 	box(self, Vector3(0, -0.05, 0), Vector3(120, 0.1, 160), ground_mat)
 	# 5 m grid lines for scale reference.
 	var line_mat := mat(Color(0.45, 0.47, 0.49))
@@ -510,8 +560,8 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, height + 0.005, cabin_centre + 0.55), Vector3(width * 0.8, 0.02, 0.7), mat(Color(0.1, 0.16, 0.24), 0.25))
 	# Sun visors.
 	for side in [-1.0, 1.0]:
-		box(car, local_pos(side * 0.42, 1.5, cabin_front - 0.34), Vector3(0.62, 0.02, 0.2),
-			trim, Vector3(deg_to_rad(-55.0), 0, 0))
+		box(car, local_pos(side * 0.42, 1.57, cabin_front - 0.4), Vector3(0.55, 0.015, 0.16),
+			trim, Vector3(deg_to_rad(-78.0), 0, 0))
 	# A-pillars (slanted), B/C pillars (vertical). These create the real blind spots.
 	for side in [-1.0, 1.0]:
 		var x: float = side * (width * 0.5 - 0.05)
@@ -569,14 +619,31 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, 1.05, 2.18), Vector3(0.26, 0.15, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
 	box(car, local_pos(0, 0.88, 2.08), Vector3(0.34, 0.22, 0.04), interior,
 		Vector3(deg_to_rad(18.0), 0, 0))
-	# Cluster dials: two ringed gauges with needles on the display face.
+	# Cluster dials: left tachometer, right speedometer, both with live needles.
 	for dx in [-0.085, 0.085]:
 		cylinder(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.088), 0.037, 0.012,
 			chrome, Vector3(PI * 0.5, 0, 0))
 		cylinder(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.082), 0.031, 0.014,
 			unshaded(Color(0.16, 0.26, 0.36)), Vector3(PI * 0.5, 0, 0))
-		box(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.074),
-			Vector3(0.005, 0.026, 0.004), accent, Vector3(0, 0, deg_to_rad(35.0)))
+		var pivot := Node3D.new()
+		pivot.position = local_pos(eye_x_hint(car_data) + dx, 0.975, 2.072)
+		car.add_child(pivot)
+		box(pivot, Vector3(0, 0.012, 0), Vector3(0.005, 0.026, 0.004),
+			unshaded(Color(0.95, 0.45, 0.1)))
+		cylinder(pivot, Vector3.ZERO, 0.006, 0.006, chrome, Vector3(PI * 0.5, 0, 0))
+		if dx < 0.0:
+			cluster_tach_needle = pivot
+		else:
+			cluster_speed_needle = pivot
+	# Digital speed readout in the cluster (gear stays prominent on the HUD).
+	cluster_speed_label = Label3D.new()
+	cluster_speed_label.text = "0"
+	cluster_speed_label.font_size = 64
+	cluster_speed_label.pixel_size = 0.00045
+	cluster_speed_label.modulate = Color(0.9, 0.97, 1.0)
+	cluster_speed_label.outline_size = 8
+	cluster_speed_label.position = local_pos(eye_x_hint(car_data), 1.018, 2.07)
+	car.add_child(cluster_speed_label)
 	# Centre screen UI: map-ish lines + route, so it reads as a display.
 	box(car, local_pos(-0.05, 1.05, 2.162), Vector3(0.006, 0.13, 0.004),
 		unshaded(Color(0.55, 0.7, 0.8)))
@@ -875,9 +942,12 @@ func _build_hud() -> void:
 	for g in ["P", "R", "N", "D"]:
 		var gl := Label.new()
 		gl.text = g
-		gl.add_theme_font_size_override("font_size", 44)
+		gl.add_theme_font_size_override("font_size", 54)
 		gear_row.add_child(gl)
 		gear_labels[g] = gl
+	surface_label = Label.new()
+	surface_label.add_theme_font_size_override("font_size", 26)
+	vbox.add_child(surface_label)
 	hud_label = Label.new()
 	hud_label.text = "ハンドル 0° 舵角 0.0°\nアクセル 0% ブレーキ 0%\n補助 四隅:off 予測進路:off 俯瞰:off"
 	hud_label.add_theme_font_size_override("font_size", 22)
@@ -898,9 +968,9 @@ func _build_hud() -> void:
 	help_label.text = "W/S アクセル/ブレーキ  A/D ハンドル
 S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
-クリック→マウス首振り(Esc解除)  [ ] クイックルック
-F1四隅 F2進路 F3俯瞰  Mミラー  I/K・U/J シート
-C校正 G視野 N減光 V乾/湿  Hヘルプ Tリセット"
+クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
+F1四隅 F2進路 F3俯瞰  I/K・U/J シート
+C校正 G視野 N減光 V路面切替  Mミラー表示切替\nL自動復帰 Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -925,14 +995,18 @@ func _layout_hud() -> void:
 	if size.x < 100.0:
 		size = Vector2(1280, 720)
 	var u: float = clampf(size.y / 720.0, 0.75, 2.2)
+	var dash_top: float = size.y * 0.55
+	var help_bottom: float = 16 * u
 	if hud_panels.size() >= 2:
 		var dash: PanelContainer = hud_panels[0]
 		dash.reset_size()
 		dash.position = Vector2(16 * u, size.y - dash.size.y - 16 * u)
+		dash_top = dash.position.y
 		var help_panel: PanelContainer = hud_panels[1]
 		help_panel.reset_size()
 		help_panel.visible = show_help
 		help_panel.position = Vector2(16 * u, 16 * u)
+		help_bottom = help_panel.position.y + help_panel.size.y
 	if message_label:
 		message_label.reset_size()
 		message_label.position = Vector2((size.x - message_label.size.x) * 0.5, size.y - 64 * u)
@@ -946,16 +1020,20 @@ func _layout_hud() -> void:
 		mirror_rects[0].position = Vector2((size.x - rw) * 0.5, 10 * u)
 		mirror_rects[0].size = Vector2(rw, 98 * u)
 		var dw: float = 250 * u
-		var dh: float = 160 * u
-		mirror_rects[1].position = Vector2(12 * u, size.y * 0.36)
+		# Fit door mirrors between help panel and speed/gear panel so they
+		# never overlap either, whatever the window height.
+		var mirror_top: float = help_bottom + 8 * u
+		var dh: float = minf(160 * u, maxf(60 * u, dash_top - 8 * u - mirror_top))
+		mirror_rects[1].position = Vector2(12 * u, mirror_top)
 		mirror_rects[1].size = Vector2(dw, dh)
-		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.36)
+		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, mirror_top)
 		mirror_rects[2].size = Vector2(dw, dh)
 		for i in range(3):
 			mirror_borders[i].position = mirror_rects[i].position - Vector2(4, 4)
 			mirror_borders[i].size = mirror_rects[i].size + Vector2(8, 8)
 
-func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float) -> void:
+func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float,
+		quad_pos: Vector3, quad_size: Vector2, quad_yaw_deg: float) -> void:
 	var viewport := SubViewport.new()
 	viewport.size = Vector2i(int(rect.size.x), int(rect.size.y))
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -963,6 +1041,7 @@ func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_
 	add_child(viewport)
 	var cam := Camera3D.new()
 	cam.fov = fov
+	cam.cull_mask = 0xFFFFF & ~2  # exclude physical mirror quads (layer 2)
 	cam.near = 0.05
 	cam.far = 300.0
 	viewport.add_child(cam)
@@ -980,6 +1059,26 @@ func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_
 	mirror_rects.append(tex)
 	mirror_cameras.append(cam)
 	mirror_defs.append({"offset": local_offset, "dir": local_dir})
+	# Physical mirror on the car body: same rendered view on a quad at the real
+	# mirror location, facing the driver. UV is flipped horizontally because a
+	# mirror reverses left/right (a plain backward camera would show the car's
+	# left on the right side of the image, like turning your head, not a mirror).
+	var quad := MeshInstance3D.new()
+	var qmesh := QuadMesh.new()
+	qmesh.size = quad_size
+	var qmat := StandardMaterial3D.new()
+	qmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	qmat.albedo_texture = viewport.get_texture()
+	qmat.uv1_scale = Vector3(-1.0, 1.0, 1.0)
+	qmat.uv1_offset = Vector3(1.0, 0.0, 0.0)
+	qmat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	qmesh.material = qmat
+	quad.mesh = qmesh
+	quad.layers = 2  # only the driver camera sees the mirror surface itself
+	quad.position = quad_pos
+	quad.rotation.y = deg_to_rad(quad_yaw_deg)
+	car_node.add_child(quad)
+	physical_mirrors.append(quad)
 
 func _build_mirrors() -> void:
 	var layer := CanvasLayer.new()
@@ -990,15 +1089,24 @@ func _build_mirrors() -> void:
 	# Rear-view mirror (top centre) and door mirrors (left/right edges).
 	# _layout_hud() re-anchors them to the actual window size.
 	# These are real rendered views from cameras at the mirror positions.
-	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.52, 1.95), Vector3(0, -0.1, 1), 50.0)
-	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-0.90, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
-	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(0.90, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
+	# Interior mirror on the windshield header; door mirrors at A-pillar base,
+	# angled toward the driver. Note: at standard h65 the physical mirrors sit
+	# mostly outside the frame (as in a real car on a small screen), so the HUD
+	# mirrors remain as a toggleable aid (M: physical / physical+HUD / off).
+	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.50, 1.95), Vector3(0, -0.08, 1), 50.0,
+		local_pos(0, 1.48, 2.04), Vector2(0.24, 0.07), 0.0)
+	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-0.90, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0,
+		local_pos(-0.90, 1.14, 2.19), Vector2(0.17, 0.11), 28.0)
+	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(0.90, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0,
+		local_pos(0.90, 1.14, 2.19), Vector2(0.17, 0.11), -28.0)
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
-		mirror_rects[i].visible = mirrors_on and not overhead_view
+		mirror_rects[i].visible = mirror_mode == 1 and not overhead_view
 		mirror_borders[i].visible = mirror_rects[i].visible
-		if not mirrors_on:
+		if i < physical_mirrors.size():
+			physical_mirrors[i].visible = mirror_mode != 2
+		if mirror_mode == 2:
 			continue
 		var def: Dictionary = mirror_defs[i]
 		var pos: Vector3 = car_node.global_transform * (def["offset"] as Vector3)
@@ -1011,6 +1119,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		mouse_idle_s = 0.0
 		# Mouse = head-look. Neck + torso twist, not a free camera: both
 		# sides reach ~165 deg so the driver can look back over either
 		# shoulder (reversing, merging, blind-spot check). Quick-look [ ]
@@ -1042,16 +1151,18 @@ func _input(event: InputEvent) -> void:
 				overhead_camera.current = overhead_view
 				driver_camera.current = not overhead_view
 			KEY_M:
-				mirrors_on = not mirrors_on
+				mirror_mode = (mirror_mode + 1) % 3
+				mirrors_on = mirror_mode != 2
+				model.last_shift_message = "ミラー: %s" % ["車体のみ", "車体+HUD補助", "オフ"][mirror_mode]
+			KEY_L:
+				auto_return_on = not auto_return_on
+				model.last_shift_message = "視線の自動復帰: %s" % ("ON" if auto_return_on else "OFF")
 			KEY_T:
 				model.reset()
 				head_yaw = 0.0
 				head_pitch = deg_to_rad(-11.0)
 			KEY_V:
-				var dyn: Dictionary = car_data["dynamics"]
-				var wet: bool = model.surface_mu > float(dyn["mu_wet_asphalt"]) + 0.01
-				model.surface_mu = float(dyn["mu_wet_asphalt"]) if wet else float(dyn["mu_dry_asphalt"])
-				model.last_shift_message = "路面: 湿（μ=%.2f）" % model.surface_mu if wet else "路面: 乾（μ=%.2f）" % model.surface_mu
+				_apply_surface(surface_index + 1)
 			KEY_H:
 				show_help = not show_help
 				_layout_hud()
@@ -1094,6 +1205,16 @@ func _input(event: InputEvent) -> void:
 				display_height_m = clampf(display_height_m - 0.005, 0.08, 0.8)
 				_apply_fov()
 
+func quick_look_angle(side: int, held_s: float) -> float:
+	# Stage 1 (tap): 45 deg. Stage 2 (held > 0.35 s): 90 deg. Instant, no sweep.
+	return float(side) * deg_to_rad(90.0 if held_s > 0.35 else 45.0)
+
+func _auto_return_step(delta: float) -> void:
+	if mouse_idle_s < 3.0:
+		return
+	head_yaw = move_toward(head_yaw, 0.0, delta * deg_to_rad(14.0))
+	head_pitch = move_toward(head_pitch, deg_to_rad(-11.0), delta * deg_to_rad(9.0))
+
 func _process(delta: float) -> void:
 	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)) else 0.0
 	var brake: float = 1.0 if (Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) else 0.0
@@ -1116,14 +1237,26 @@ func _process(delta: float) -> void:
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
 	blink_time += delta
-	# Quick look: hold [ / ] to glance ~70 deg left/right (intersection and
-	# blind-spot checks), release returns. Smoothed like a head turn.
-	var quick_target: float = 0.0
+	# Quick look: INSTANT jump (smooth rotation made the user dizzy). Tap [ / ]
+	# for a 45 deg glance, keep holding past 0.35 s for 90 deg, release snaps
+	# back. Two stages: intersection check vs blind-spot check.
+	var quick_side: int = 0
 	if Input.is_key_pressed(KEY_BRACKETLEFT) or quick_look_qa == 1:
-		quick_target = deg_to_rad(70.0)
+		quick_side = 1
 	elif Input.is_key_pressed(KEY_BRACKETRIGHT) or quick_look_qa == -1:
-		quick_target = deg_to_rad(-70.0)
-	quick_yaw = move_toward(quick_yaw, quick_target, delta * deg_to_rad(240.0))
+		quick_side = -1
+	if quick_side != 0:
+		quick_held_s += delta
+		quick_yaw = quick_look_angle(quick_side, quick_held_s)
+	else:
+		quick_held_s = 0.0
+		quick_yaw = 0.0
+	# Auto-return: after 3 s without mouse movement, gaze drifts gently back
+	# to forward. Not while reversing (look-back must stay), not during
+	# quick-look, any mouse movement interrupts instantly. L toggles.
+	mouse_idle_s += delta
+	if auto_return_on and not drive_test and quick_side == 0 and model.gear() != "R":
+		_auto_return_step(delta)
 	_update_car_transform()
 	_update_camera()
 	_update_mirrors()
@@ -1206,6 +1339,23 @@ func _update_hud() -> void:
 			var strength: float = clampf((absf(kmh) - 40.0) / 80.0, 0.0, 1.0) * 0.38
 			(vignette_rect.material as ShaderMaterial).set_shader_parameter("strength", strength)
 	speed_label.text = "%.0f km/h" % absf(kmh)
+	# Cluster: speed needle sweeps 120 deg (0 km/h, lower-left) to -120 deg
+	# (180 km/h, lower-right); tach needle follows throttle/creep roughly.
+	if cluster_speed_needle:
+		cluster_speed_needle.rotation.z = deg_to_rad(120.0 - clampf(absf(kmh), 0.0, 180.0) / 180.0 * 240.0)
+	if cluster_tach_needle:
+		var rpm_frac: float = clampf(0.12 + model.throttle_pedal * 0.55 + absf(kmh) / 220.0, 0.0, 1.0)
+		cluster_tach_needle.rotation.z = deg_to_rad(120.0 - rpm_frac * 240.0)
+	if cluster_speed_label:
+		cluster_speed_label.text = "%.0f" % absf(kmh)
+	# Surface state, prominent: wet must be unmistakable (braking differs a lot).
+	var surf: Dictionary = surfaces[surface_index]
+	if model.surface_mu < 0.6:
+		surface_label.text = "路面: %s μ=%.2f（制動距離↑）" % [surf["name"], model.surface_mu]
+		surface_label.add_theme_color_override("font_color", Color(0.45, 0.8, 1.0))
+	else:
+		surface_label.text = "路面: %s μ=%.2f" % [surf["name"], model.surface_mu]
+		surface_label.add_theme_color_override("font_color", Color(0.75, 0.78, 0.82))
 	for g in gear_labels.keys():
 		var gl: Label = gear_labels[g]
 		if g == model.gear():
@@ -1254,6 +1404,8 @@ func _drive_shot(name: String) -> void:
 var pending_drive_shot: String = ""
 
 func _drive_inputs(dt: float) -> Dictionary:
+	if drive_finished:
+		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
 	drive_time += dt
 	drive_phase_time += dt
 	drive_max_speed_kmh = maxf(drive_max_speed_kmh, model.speed * 3.6)
@@ -1342,7 +1494,7 @@ func _drive_inputs(dt: float) -> Dictionary:
 				if absf(model.speed) < 0.03:
 					head_yaw = 0.0
 					_next_drive_phase()
-		5:  # Brake held, shift R->P, finish.
+		5:  # Brake held, shift R->P, then set up braking measurement.
 			brake = 1.0
 			if drive_phase_time > 0.5 and drive_shifts_done < 1:
 				model.request_shift(-1)
@@ -1350,6 +1502,43 @@ func _drive_inputs(dt: float) -> Dictionary:
 			if drive_phase_time > 1.2:
 				_drive_shot("05-stopped")
 			if drive_phase_time > 2.0 and pending_drive_shot == "":
+				model.reset()
+				head_yaw = 0.0
+				model.surface_mu = float(car_data["dynamics"]["mu_dry_asphalt"])
+				brake_stage = 0
+				_next_drive_phase()
+		6, 7:  # Full-brake stop from 40 km/h: phase 6 dry, phase 7 wet.
+			if brake_stage == 0:  # shift P->R->N->D with brake held
+				brake = 1.0
+				if drive_phase_time > 0.3 + float(drive_shifts_done) * 0.2 and drive_shifts_done < 3:
+					model.request_shift(1)
+					drive_shifts_done += 1
+				if drive_shifts_done >= 3 and drive_phase_time > 1.2:
+					brake_stage = 1
+			elif brake_stage == 1:  # accelerate to 40 km/h
+				throttle = 1.0
+				if model.speed * 3.6 >= 40.0:
+					brake_start_z = model.position.z
+					brake_stage = 2
+					print("BRAKE-TEST %s: braking from %.1f km/h at z=%.1f" % [
+						"dry" if drive_phase == 6 else "wet", model.speed * 3.6, brake_start_z])
+			else:  # full brake to stop, measure distance
+				brake = 1.0
+				if absf(model.speed) < 0.03 and drive_phase_time > 2.0:
+					var dist: float = brake_start_z - model.position.z
+					if drive_phase == 6:
+						dry_brake_dist = dist
+						print("BRAKE-TEST dry stopping distance from 40 km/h: %.2f m" % dist)
+						model.reset()
+						model.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt"])
+						brake_stage = 0
+						_next_drive_phase()
+					else:
+						wet_brake_dist = dist
+						print("BRAKE-TEST wet stopping distance from 40 km/h: %.2f m" % dist)
+						_finish_drive_test()
+			if drive_phase_time > 40.0:
+				print("BRAKE-TEST timeout phase ", drive_phase)
 				_finish_drive_test()
 	return {"throttle": throttle, "brake": brake, "steer": steer}
 
@@ -1371,13 +1560,15 @@ func _finish_drive_test() -> void:
 	var finite: bool = is_finite(model.position.x) and is_finite(model.position.z) \
 		and is_finite(model.speed) and is_finite(model.heading)
 	var ok: bool = finite \
-		and drive_max_speed_kmh > 16.0 and drive_max_speed_kmh < 26.0 \
+		and drive_max_speed_kmh > 38.0 and drive_max_speed_kmh < 45.0 \
 		and drive_stop_z < -50.0 \
 		and reverse_dist > 4.0 \
-		and model.gear() == "P" and absf(model.speed) < 0.1
-	print("DRIVE-TEST max_speed=%.1fkm/h stop_z=%.1f reverse_dist=%.1fm final_gear=%s final_pos=(%.1f,%.1f) finite=%s" % [
-		drive_max_speed_kmh, drive_stop_z, reverse_dist, model.gear(),
-		model.position.x, model.position.z, str(finite)])
+		and absf(model.speed) < 0.1 \
+		and dry_brake_dist > 5.0 and dry_brake_dist < 12.0 \
+		and wet_brake_dist > dry_brake_dist * 1.35
+	print("DRIVE-TEST max_speed=%.1fkm/h stop_z=%.1f reverse_dist=%.1fm dry_brake=%.2fm wet_brake=%.2fm final_gear=%s finite=%s" % [
+		drive_max_speed_kmh, drive_stop_z, reverse_dist, dry_brake_dist, wet_brake_dist,
+		model.gear(), str(finite)])
 	print("DRIVE-TEST ", "PASS" if ok else "FAIL")
 	drive_test = false
 	get_tree().quit(0 if ok else 1)
@@ -1442,5 +1633,56 @@ func _run_self_test() -> bool:
 			print("FAIL: FOV mode ", mode, " expected ", expect)
 	fov_mode = saved_mode
 	_apply_fov()
+	# Quick-look two stages, instant.
+	if absf(quick_look_angle(1, 0.1) - deg_to_rad(45.0)) > 0.001 \
+			or absf(quick_look_angle(1, 0.5) - deg_to_rad(90.0)) > 0.001 \
+			or absf(quick_look_angle(-1, 0.5) + deg_to_rad(90.0)) > 0.001:
+		ok = false
+		print("FAIL: quick-look stages")
+	# Auto-return: no movement before 3 s idle, drifts to forward after.
+	head_yaw = deg_to_rad(60.0)
+	head_pitch = deg_to_rad(10.0)
+	mouse_idle_s = 1.0
+	_auto_return_step(0.5)
+	if absf(head_yaw - deg_to_rad(60.0)) > 0.001:
+		ok = false
+		print("FAIL: auto-return acted before timeout")
+	mouse_idle_s = 5.0
+	for i in range(600):
+		_auto_return_step(1.0 / 60.0)
+	if absf(head_yaw) > 0.001 or absf(head_pitch - deg_to_rad(-11.0)) > 0.001:
+		ok = false
+		print("FAIL: auto-return did not reach forward, yaw=", rad_to_deg(head_yaw))
+	head_yaw = 0.0
+	head_pitch = deg_to_rad(-11.0)
+	# Braking from 40 km/h, full brake: wet must stop much longer than dry.
+	var dists: Array[float] = []
+	for mu_key in ["mu_dry_asphalt", "mu_wet_asphalt", "mu_concrete_dry", "mu_concrete_wet", "mu_dirt_dry", "mu_dirt_wet", "mu_gravel_dry", "mu_gravel_wet"]:
+		var bm: RefCounted = VehicleModelScript.new(car_data)
+		bm.brake_pedal = 1.0
+		bm.request_shift(1)
+		bm.request_shift(1)
+		bm.request_shift(1)
+		bm.surface_mu = float(car_data["dynamics"][mu_key])
+		bm.speed = 40.0 / 3.6
+		bm.brake_pedal = 1.0
+		var guard: int = 0
+		while absf(bm.speed) > 0.03 and guard < 60 * 20:
+			bm.step(1.0 / 60.0, 0.0, 1.0, 0.0)
+			guard += 1
+		dists.append(-bm.position.z)
+	var surf_names: Array[String] = ["asphalt-dry", "asphalt-wet", "concrete-dry", "concrete-wet", "dirt-dry", "dirt-wet", "gravel-dry", "gravel-wet"]
+	for i in range(dists.size()):
+		print("braking 40km/h %-13s %.2f m" % [surf_names[i], dists[i]])
+	if dists[0] < 5.0 or dists[0] > 12.0 or dists[1] < dists[0] * 1.35:
+		ok = false
+		print("FAIL: dry/wet braking distances implausible")
+	# Lower mu must not stop shorter (allow tiny numeric slack).
+	var mus: Array[float] = [0.85, 0.45, 0.80, 0.60, 0.55, 0.35, 0.50, 0.35]
+	for i in range(dists.size()):
+		for j in range(dists.size()):
+			if mus[i] < mus[j] - 0.01 and dists[i] < dists[j] - 0.05:
+				ok = false
+				print("FAIL: lower-mu surface stopped shorter")
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok

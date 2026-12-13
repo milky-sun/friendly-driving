@@ -63,9 +63,16 @@ fn braking_distance() {
     // Dry: brake system 7.5 m/s^2 is below mu*g = 8.34, so 7.5 governs.
     // 40 km/h = 11.111 m/s; 11.111 + 11.111^2 / 15 = 19.34 m.
     close(c.braking_distance(40.0 / 3.6, 1.0), 19.34, 0.05);
-    // Wet: mu*g = 5.39 m/s^2 governs; distance grows to 22.56 m.
-    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_wet_asphalt), 22.56, 0.05);
-    close(c.brake_decel(c.mu_wet_asphalt), 5.39, 0.01);
+    // Wet: mu*g = 4.41 m/s^2 governs (mu=0.45); distance grows to 25.10 m.
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_wet_asphalt), 25.10, 0.05);
+    close(c.brake_decel(c.mu_wet_asphalt), 4.41, 0.01);
+    // Surface mu table (docs/physics.md): analytic 40 km/h + 1 s reaction.
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_concrete_dry), 19.34, 0.05);
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_concrete_wet), 21.60, 0.05);
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_dirt_dry), 22.55, 0.05);
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_dirt_wet), 29.10, 0.05);
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_gravel_dry), 23.70, 0.05);
+    close(c.braking_distance_mu(40.0 / 3.6, 1.0, c.mu_gravel_wet), 29.10, 0.05);
     assert!(c.braking_distance(60.0 / 3.6, 1.0) > c.braking_distance(30.0 / 3.6, 1.0) * 2.0);
 }
 
@@ -102,7 +109,7 @@ fn dynamics_numbers() {
     close(c.load_transfer_front_n(0.5 * 9.80665), 1373.0, 5.0);
     close(c.rolling_resistance_decel(), 0.108, 0.002);
     close(c.traction_limited_accel(c.mu_dry_asphalt), 4.83, 0.02);
-    close(c.traction_limited_accel(c.mu_wet_asphalt), 3.13, 0.02);
+    close(c.traction_limited_accel(c.mu_wet_asphalt), 2.56, 0.02);
     // Steering return should be well damped but not overdamped-dead.
     let zeta = c.steering_damping_ratio();
     assert!(zeta > 0.4 && zeta < 0.9, "zeta {zeta}");

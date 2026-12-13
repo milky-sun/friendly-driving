@@ -108,11 +108,19 @@ decel_dry = min(BRAKE, dyn["mu_dry_asphalt"] * G)
 decel_wet = min(BRAKE, dyn["mu_wet_asphalt"] * G)
 print(f"max brake decel dry: {decel_dry:.2f} m/s2, wet: {decel_wet:.2f} m/s2")
 check("brake decel dry", decel_dry, 7.50, 0.01)
-check("brake decel wet", decel_wet, 5.39, 0.01)
+check("brake decel wet", decel_wet, 4.41, 0.01)
 check("braking 40 km/h dry", (40 / 3.6) + (40 / 3.6) ** 2 / (2 * decel_dry), 19.34, 0.05)
 wet40 = (40 / 3.6) + (40 / 3.6) ** 2 / (2 * decel_wet)
 print(f"braking from 40 km/h wet (1 s reaction): {wet40:.2f} m")
-check("braking 40 km/h wet", wet40, 22.56, 0.05)
+check("braking 40 km/h wet", wet40, 25.10, 0.05)
+# Surface mu table (docs/physics.md): analytic 40 km/h + 1 s reaction.
+for key, expected in [("mu_concrete_dry", 19.34), ("mu_concrete_wet", 21.60),
+                      ("mu_dirt_dry", 22.56), ("mu_dirt_wet", 29.10),
+                      ("mu_gravel_dry", 23.70), ("mu_gravel_wet", 29.10)]:
+    dec = min(BRAKE, dyn[key] * G)
+    dist = (40 / 3.6) + (40 / 3.6) ** 2 / (2 * dec)
+    print(f"braking 40 km/h {key}: mu={dyn[key]:.2f} decel={dec:.2f} dist={dist:.2f} m")
+    check(f"braking 40 km/h {key}", dist, expected, 0.05)
 print(f"max lateral accel dry: {dyn['mu_dry_asphalt']*G:.2f} m/s2, wet: {dyn['mu_wet_asphalt']*G:.2f} m/s2")
 # Ackermann at full lock: inner wheel steers more than outer.
 track = d["track_front_m"]
