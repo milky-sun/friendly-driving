@@ -16,7 +16,8 @@ pub struct CarData {
     pub wheelbase_m: f64,
     pub front_overhang_m: f64,
     pub rear_overhang_m: f64,
-    pub track_m: f64,
+    pub track_front_m: f64,
+    pub track_rear_m: f64,
     pub eye_lateral_m: f64,
     pub eye_height_m: f64,
     pub eye_forward_from_rear_axle_m: f64,
@@ -53,7 +54,8 @@ impl CarData {
             wheelbase_m: json_number(&text, "wheelbase_m"),
             front_overhang_m: json_number(&text, "front_overhang_m"),
             rear_overhang_m: json_number(&text, "rear_overhang_m"),
-            track_m: json_number(&text, "track_m"),
+            track_front_m: json_number(&text, "track_front_m"),
+            track_rear_m: json_number(&text, "track_rear_m"),
             eye_lateral_m: json_number(&text, "eye_lateral_m"),
             eye_height_m: json_number(&text, "eye_height_m"),
             eye_forward_from_rear_axle_m: json_number(&text, "eye_forward_from_rear_axle_m"),
@@ -93,13 +95,21 @@ impl CarData {
         (lateral * lateral + longitudinal * longitudinal).sqrt()
     }
 
+    /// Radius traced by the outer front tyre centre at full lock.
+    /// This is the Japanese official "minimum turning radius" definition
+    /// (5.0 m for the MXP10 Sienta); max steer angle is derived from it.
+    pub fn outer_front_tyre_radius(&self) -> f64 {
+        let r = self.min_turning_radius_rear_axle();
+        ((r + self.track_front_m / 2.0).powi(2) + self.wheelbase_m.powi(2)).sqrt()
+    }
+
     /// Inner-wheel difference at full lock: how much tighter the inner rear
     /// wheel tracks than the outer front wheel. This is why the rear wheel
     /// climbs the kerb on a left turn even when the nose cleared it.
     pub fn inner_wheel_difference(&self) -> f64 {
         let r = self.min_turning_radius_rear_axle();
-        let inner_rear = r - self.track_m / 2.0;
-        let outer_front = ((r + self.track_m / 2.0).powi(2) + self.wheelbase_m.powi(2)).sqrt();
+        let inner_rear = r - self.track_rear_m / 2.0;
+        let outer_front = ((r + self.track_front_m / 2.0).powi(2) + self.wheelbase_m.powi(2)).sqrt();
         outer_front - inner_rear
     }
 
@@ -132,8 +142,8 @@ impl CarData {
     /// Ackermann inner/outer front-wheel angles (deg) at full lock.
     pub fn ackermann_full_lock_deg(&self) -> (f64, f64) {
         let r = self.min_turning_radius_rear_axle();
-        let inner = (self.wheelbase_m / (r - self.track_m / 2.0)).atan().to_degrees();
-        let outer = (self.wheelbase_m / (r + self.track_m / 2.0)).atan().to_degrees();
+        let inner = (self.wheelbase_m / (r - self.track_front_m / 2.0)).atan().to_degrees();
+        let outer = (self.wheelbase_m / (r + self.track_front_m / 2.0)).atan().to_degrees();
         (inner, outer)
     }
 

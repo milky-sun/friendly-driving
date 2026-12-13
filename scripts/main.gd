@@ -51,6 +51,18 @@ var mirror_cameras: Array[Camera3D] = []
 var mirror_defs: Array[Dictionary] = []
 var screenshot_path: String = ""
 var fov_override_deg: float = 0.0  # QA only (--fov=45): FOV comparison shots; default stays calibrated
+# Human-vision FOV modes (docs/vision.md). G cycles. Calibrated is the default
+# and the only geometrically true one; the wider modes compress angles onto a
+# small screen and are explicit training aids, like the overhead view.
+const FOV_MODE_NAMES: Array[String] = ["標準", "校正", "広角"]
+const FOV_MODE_HFOV: Array[float] = [65.0, 0.0, 75.0]  # horizontal target; 0 = calibrated 1:1
+var fov_mode: int = 0  # default: 標準 h65 (core field); 校正 is true 1:1 but only ~30-38deg h on a laptop
+var seat_fore_m: float = 0.0  # virtual seat fore/aft, +/-0.10 m (I/K)
+var seat_height_m: float = 0.0  # virtual seat height, +/-0.06 m (U/J)
+var quick_yaw: float = 0.0  # smoothed quick-look offset ([ ] hold, ~70 deg)
+var quick_look_qa: int = 0
+var vignette_on: bool = false  # N: peripheral dimming attention cue, off by default
+var vignette_rect: ColorRect
 var frame_count: int = 0
 var hold_demo_steering: bool = false
 
@@ -82,6 +94,9 @@ func _ready() -> void:
 	display_cfg = load_json("res://data/display_calibration.json")
 	display_height_m = float(display_cfg["display_height_m"])
 	viewing_distance_m = float(display_cfg["viewing_distance_m"])
+	fov_mode = clampi(int(display_cfg.get("fov_mode", 0)), 0, 2)
+	seat_fore_m = clampf(float(display_cfg.get("seat_fore_m", 0.0)), -0.10, 0.10)
+	seat_height_m = clampf(float(display_cfg.get("seat_height_m", 0.0)), -0.06, 0.06)
 	model = VehicleModelScript.new(car_data)
 
 	_build_environment()
@@ -132,6 +147,18 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--fov="):
 			fov_override_deg = float(arg.trim_prefix("--fov="))
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--fov-mode="):  # QA only; does not persist
+			fov_mode = clampi(int(arg.trim_prefix("--fov-mode=")), 0, 2)
+			_apply_fov()
+	if "--vignette" in OS.get_cmdline_user_args():  # QA only
+		vignette_on = true
+	if "--quick-look-left" in OS.get_cmdline_user_args():  # QA only: as if [ held
+		quick_look_qa = 1
+		quick_yaw = deg_to_rad(70.0)
+	if "--quick-look-right" in OS.get_cmdline_user_args():
+		quick_look_qa = -1
+		quick_yaw = deg_to_rad(-70.0)
 	if fov_override_deg > 0.0:
 		driver_camera.fov = fov_override_deg
 	if "--no-mirrors" in OS.get_cmdline_user_args():
@@ -387,7 +414,8 @@ func _build_car() -> Node3D:
 	var wheelbase: float = float(d["wheelbase_m"])
 	var front_over: float = float(d["front_overhang_m"])
 	var rear_over: float = float(d["rear_overhang_m"])
-	var track: float = float(d["track_m"])
+	var track_front: float = float(d["track_front_m"])
+	var track_rear: float = float(d["track_rear_m"])
 	var tire_r: float = float(d["tire_radius_m"])
 	var tire_w: float = float(d["tire_width_m"])
 	var front_bumper: float = wheelbase + front_over   # forward from rear axle
@@ -441,7 +469,7 @@ func _build_car() -> Node3D:
 			Vector3(deg_to_rad(-28.0), 0, 0))
 	# Bonnet (estimate shape, Sienta-class tall minivan): short and sloping down
 	# from the cowl (fwd 2.42, y 1.02) to a low nose (fwd 3.50, y 0.85), in two
-	# segments so the leading edge drops away. Eye at y 1.34 sees the nose edge
+	# segments so the leading edge drops away. Eye at y 1.29 sees the nose edge
 	# ~14 deg below horizontal, i.e. low in the calibrated forward view.
 	# NOTE: slope sign matters - with Godot -Z forward, nose-down is negative
 	# rotation.x (see sloped_panel). The previous +7 deg panel rose to the nose.
@@ -497,7 +525,7 @@ func _build_car() -> Node3D:
 		box(car, local_pos(x, height - 0.12, cabin_centre), Vector3(0.09, 0.09, cabin_len), trim)
 		box(car, local_pos(x, 0.99, cabin_centre), Vector3(0.09, 0.06, cabin_len), trim)
 	# Windshield + rear glass + side glass (very light tint, mostly for reflections of shape).
-	box(car, local_pos(0, 1.32, cabin_front - 0.16), Vector3(width * 0.9, 0.78, 0.02),
+	box(car, local_pos(0, 1.32, cabin_front - 0.16), Vector3(1.30, 0.75, 0.02),  # ~1300x750 opening (sunshade fitment estimate)
 		glass, Vector3(deg_to_rad(-24.0), 0, 0))
 	box(car, local_pos(0, 1.3, cabin_rear + 0.04), Vector3(width * 0.88, 0.66, 0.02), glass)
 	for side in [-1.0, 1.0]:
@@ -614,13 +642,13 @@ func _build_car() -> Node3D:
 	car.add_child(steering_wheel_node)
 	var torus := MeshInstance3D.new()
 	var torus_mesh := TorusMesh.new()
-	torus_mesh.inner_radius = 0.16
-	torus_mesh.outer_radius = 0.178
+	torus_mesh.inner_radius = 0.168
+	torus_mesh.outer_radius = 0.186  # ~372 mm stock wheel (aftermarket listing)
 	torus_mesh.material = mat(Color(0.28, 0.28, 0.32), 0.8)
 	torus.mesh = torus_mesh
 	torus.rotation.x = PI * 0.5  # TorusMesh lies flat (XZ); stand it up facing the driver
 	steering_wheel_node.add_child(torus)
-	box(steering_wheel_node, Vector3.ZERO, Vector3(0.32, 0.04, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
+	box(steering_wheel_node, Vector3.ZERO, Vector3(0.335, 0.04, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
 	box(steering_wheel_node, Vector3(0, 0, 0.01), Vector3(0.11, 0.085, 0.045), mat(Color(0.3, 0.3, 0.34), 0.7))
 	cylinder(steering_wheel_node, Vector3(0, 0, 0.035), 0.022, 0.008, chrome, Vector3(PI * 0.5, 0, 0))
 	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.045, 0.17, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
@@ -640,9 +668,9 @@ func _build_car() -> Node3D:
 		cabin_light.shadow_enabled = false
 		car.add_child(cabin_light)
 	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
-	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.26, 0.09, 0.03), dark)
+	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.24, 0.07, 0.03), dark)
 	for side in [-1.0, 1.0]:
-		box(car, local_pos(side * (width * 0.5 + 0.09), 1.14, cabin_front - 0.12),
+		box(car, local_pos(side * 0.90, 1.14, cabin_front - 0.12),  # centre +-0.90: overall width incl. mirrors ~2.00 m (official)
 			Vector3(0.2, 0.13, 0.06), body_mat)
 	# Lamps: indicators (front/rear, both sides), brake lamps, headlamps.
 	for side in [-1.0, 1.0]:
@@ -664,7 +692,7 @@ func _build_car() -> Node3D:
 	for axle_fwd in [wheelbase, 0.0]:
 		for side in [-1.0, 1.0]:
 			var pivot := Node3D.new()
-			pivot.position = local_pos(side * track * 0.5, tire_r, axle_fwd)
+			pivot.position = local_pos(side * (track_front if axle_fwd > 0.0 else track_rear) * 0.5, tire_r, axle_fwd)
 			car.add_child(pivot)
 			var spinner := Node3D.new()
 			pivot.add_child(spinner)
@@ -687,10 +715,43 @@ func _build_cameras() -> void:
 	overhead_camera.far = 300.0
 	add_child(overhead_camera)
 
+func calibrated_vfov() -> float:
+	return rad_to_deg(2.0 * atan((display_height_m * 0.5) / viewing_distance_m))
+
+func horizontal_fov(vfov_deg: float) -> float:
+	var size: Vector2 = get_viewport().get_visible_rect().size
+	var aspect: float = size.x / maxf(size.y, 1.0)
+	if size.x < 100.0 or DisplayServer.get_name() == "headless":
+		aspect = 16.0 / 9.0  # headless self-test has no real window
+	return rad_to_deg(2.0 * atan(tan(deg_to_rad(vfov_deg) * 0.5) * aspect))
+
+func vfov_for_hfov(hfov_deg: float) -> float:
+	# Hor+ adaptation: horizontal FOV is the target; derive vertical from the
+	# actual aspect so hFOV stays constant across 16:10 / 16:9 / ultrawide.
+	var size: Vector2 = get_viewport().get_visible_rect().size
+	var aspect: float = size.x / maxf(size.y, 1.0)
+	if size.x < 100.0 or DisplayServer.get_name() == "headless":
+		aspect = 16.0 / 9.0
+	return rad_to_deg(2.0 * atan(tan(deg_to_rad(hfov_deg) * 0.5) / aspect))
+
 func _apply_fov() -> void:
-	# Geometrically calibrated vertical FOV. Narrow on a laptop: that is correct.
-	var vfov: float = rad_to_deg(2.0 * atan((display_height_m * 0.5) / viewing_distance_m))
-	driver_camera.fov = clampf(vfov, 5.0, 120.0)
+	# 標準 h65 (default, core field) / 校正 1:1 from display / 広角 h75 (small-
+	# screen upper limit, never exceed). FOV is FIXED within a mode: it never
+	# changes with speed (no tunnel-effect scaling, no speed FOV kick).
+	if fov_mode == 1:
+		driver_camera.fov = clampf(calibrated_vfov(), 5.0, 120.0)
+	else:
+		driver_camera.fov = vfov_for_hfov(FOV_MODE_HFOV[fov_mode])
+
+func _save_display_cfg() -> void:
+	display_cfg["display_height_m"] = display_height_m
+	display_cfg["viewing_distance_m"] = viewing_distance_m
+	display_cfg["fov_mode"] = fov_mode
+	display_cfg["seat_fore_m"] = seat_fore_m
+	display_cfg["seat_height_m"] = seat_height_m
+	var f := FileAccess.open("res://data/display_calibration.json", FileAccess.WRITE)
+	if f:  # exported builds may be read-only; failing to persist is not fatal
+		f.store_string(JSON.stringify(display_cfg, "\t") + "\n")
 
 # ---------------------------------------------------------------- assists / HUD / mirrors
 
@@ -779,6 +840,22 @@ func _panel(layer: CanvasLayer) -> PanelContainer:
 	return panel
 
 func _build_hud() -> void:
+	# Peripheral-dimming vignette (attention cue, N toggles, off by default).
+	# Tunnel vision at speed is attention narrowing, not optics, so the camera
+	# FOV never auto-narrows; this only dims the screen edges subtly.
+	var vig_layer := CanvasLayer.new()
+	vig_layer.layer = 1
+	add_child(vig_layer)
+	vignette_rect = ColorRect.new()
+	vignette_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vignette_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := Shader.new()
+	shader.code = "shader_type canvas_item;\nuniform float strength : hint_range(0.0, 1.0) = 0.0;\nvoid fragment() { vec2 d = UV - vec2(0.5); float r = length(d * vec2(1.0, 1.4)); float a = smoothstep(0.32, 0.72, r) * strength; COLOR = vec4(0.0, 0.0, 0.0, a); }"
+	var smat := ShaderMaterial.new()
+	smat.shader = shader
+	vignette_rect.material = smat
+	vignette_rect.visible = false
+	vig_layer.add_child(vignette_rect)
 	var layer := CanvasLayer.new()
 	layer.layer = 3
 	add_child(layer)
@@ -805,13 +882,16 @@ func _build_hud() -> void:
 	# Top-right: controls help, readable size.
 	var help_panel := _panel(layer)
 	help_label = Label.new()
-	help_label.add_theme_font_size_override("font_size", 18)
+	help_label.add_theme_font_size_override("font_size", 16)
 	help_label.text = "W/S アクセル/ブレーキ　A/D ハンドル
 Sを踏みながら F: D方向 / R: P方向
 Q/E ウインカー　X ハザード　Space サイドブレーキ
 クリック→マウス首振り（Esc解除）
 F1 四隅　F2 予測進路　F3 俯瞰　M ミラー
-C 視角校正　H ヘルプ　V 路面乾/湿　T リセット"
+[ ] 左右クイックルック（長押し）
+I/K シート前後　U/J シート高さ
+C 校正　G 視野　N 周辺減光　H ヘルプ
+V 乾/湿　T リセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -858,9 +938,9 @@ func _layout_hud() -> void:
 		mirror_rects[0].size = Vector2(rw, 98 * u)
 		var dw: float = 250 * u
 		var dh: float = 160 * u
-		mirror_rects[1].position = Vector2(12 * u, size.y * 0.4)
+		mirror_rects[1].position = Vector2(12 * u, size.y * 0.36)
 		mirror_rects[1].size = Vector2(dw, dh)
-		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.4)
+		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, size.y * 0.36)
 		mirror_rects[2].size = Vector2(dw, dh)
 		for i in range(3):
 			mirror_borders[i].position = mirror_rects[i].position - Vector2(4, 4)
@@ -902,8 +982,8 @@ func _build_mirrors() -> void:
 	# _layout_hud() re-anchors them to the actual window size.
 	# These are real rendered views from cameras at the mirror positions.
 	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.52, 1.95), Vector3(0, -0.1, 1), 50.0)
-	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-half_w - 0.09, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
-	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(half_w + 0.09, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
+	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-0.90, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0)
+	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(0.90, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0)
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
@@ -967,6 +1047,29 @@ func _input(event: InputEvent) -> void:
 			KEY_C:
 				show_calib = not show_calib
 				_layout_hud()
+			KEY_G:
+				fov_mode = (fov_mode + 1) % 3
+				_apply_fov()
+				_save_display_cfg()
+				model.last_shift_message = "視野モード: %s（垂直%.1f°）" % [FOV_MODE_NAMES[fov_mode], driver_camera.fov]
+			KEY_N:
+				vignette_on = not vignette_on
+			KEY_I:
+				seat_fore_m = clampf(seat_fore_m + 0.01, -0.10, 0.10)
+				_save_display_cfg()
+				model.last_shift_message = "シート 前後 %+.0fcm 高さ %+.0fcm" % [seat_fore_m * 100.0, seat_height_m * 100.0]
+			KEY_K:
+				seat_fore_m = clampf(seat_fore_m - 0.01, -0.10, 0.10)
+				_save_display_cfg()
+				model.last_shift_message = "シート 前後 %+.0fcm 高さ %+.0fcm" % [seat_fore_m * 100.0, seat_height_m * 100.0]
+			KEY_U:
+				seat_height_m = clampf(seat_height_m + 0.01, -0.06, 0.06)
+				_save_display_cfg()
+				model.last_shift_message = "シート 前後 %+.0fcm 高さ %+.0fcm" % [seat_fore_m * 100.0, seat_height_m * 100.0]
+			KEY_J:
+				seat_height_m = clampf(seat_height_m - 0.01, -0.06, 0.06)
+				_save_display_cfg()
+				model.last_shift_message = "シート 前後 %+.0fcm 高さ %+.0fcm" % [seat_fore_m * 100.0, seat_height_m * 100.0]
 			KEY_EQUAL, KEY_KP_ADD:
 				viewing_distance_m = clampf(viewing_distance_m - 0.02, 0.25, 2.0)
 				_apply_fov()
@@ -1002,6 +1105,14 @@ func _process(delta: float) -> void:
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
 	blink_time += delta
+	# Quick look: hold [ / ] to glance ~70 deg left/right (intersection and
+	# blind-spot checks), release returns. Smoothed like a head turn.
+	var quick_target: float = 0.0
+	if Input.is_key_pressed(KEY_BRACKETLEFT) or quick_look_qa == 1:
+		quick_target = deg_to_rad(70.0)
+	elif Input.is_key_pressed(KEY_BRACKETRIGHT) or quick_look_qa == -1:
+		quick_target = deg_to_rad(-70.0)
+	quick_yaw = move_toward(quick_yaw, quick_target, delta * deg_to_rad(240.0))
 	_update_car_transform()
 	_update_camera()
 	_update_mirrors()
@@ -1041,17 +1152,19 @@ func _update_car_transform() -> void:
 
 func _update_camera() -> void:
 	var eye: Dictionary = car_data["eye_point_m"]
-	var eye_local := local_pos(float(eye["eye_lateral_m"]), float(eye["eye_height_m"]),
-		float(eye["eye_forward_from_rear_axle_m"]))
+	var eye_local := local_pos(float(eye["eye_lateral_m"]),
+		float(eye["eye_height_m"]) + seat_height_m,
+		float(eye["eye_forward_from_rear_axle_m"]) + seat_fore_m)
 	# Neck pivot slightly behind/below the eye: turning the head moves the eye a little,
 	# which is how you lean to see around the A-pillar in a real car.
 	var neck_local: Vector3 = eye_local + Vector3(0, -0.08, 0.12)
-	var head_basis := Basis(Vector3.UP, head_yaw) * Basis(Vector3.RIGHT, head_pitch)
+	var eff_yaw: float = clampf(head_yaw + quick_yaw, deg_to_rad(-165.0), deg_to_rad(115.0))
+	var head_basis := Basis(Vector3.UP, eff_yaw) * Basis(Vector3.RIGHT, head_pitch)
 	var eye_offset: Vector3 = head_basis * (eye_local - neck_local)
 	# Torso twist when looking far right (reversing): shoulders rotate, so the
 	# head moves toward the cabin centre and slightly forward, clearing the
 	# driver's own seat back/headrest as in a real car.
-	var twist: float = clampf((-head_yaw - deg_to_rad(80.0)) / deg_to_rad(70.0), 0.0, 1.0)
+	var twist: float = clampf((-eff_yaw - deg_to_rad(80.0)) / deg_to_rad(70.0), 0.0, 1.0)
 	eye_offset += Vector3(-0.35 * twist, 0.02 * twist, -0.15 * twist)
 	var eye_world: Vector3 = car_node.global_transform * (neck_local + eye_offset)
 	var look_dir: Vector3 = (car_node.global_transform.basis * head_basis * Vector3(0, 0, -1)).normalized()
@@ -1075,6 +1188,12 @@ func _update_lamps() -> void:
 
 func _update_hud() -> void:
 	var kmh: float = model.speed * 3.6
+	if vignette_rect:
+		vignette_rect.visible = vignette_on
+		if vignette_on:
+			# Attention cue only: grows from 40 km/h, capped subtle.
+			var strength: float = clampf((absf(kmh) - 40.0) / 80.0, 0.0, 1.0) * 0.38
+			(vignette_rect.material as ShaderMaterial).set_shader_parameter("strength", strength)
 	speed_label.text = "%.0f km/h" % absf(kmh)
 	for g in gear_labels.keys():
 		var gl: Label = gear_labels[g]
@@ -1088,20 +1207,26 @@ func _update_hud() -> void:
 		"ON" if overhead_view else "off"]
 	hud_label.text = "ハンドル %.0f° 舵角 %.1f°
 アクセル %.0f%% ブレーキ %.0f%%
+視野 %s 垂直%.1f° 水平%.1f°［G］
 補助 %s" % [
 		model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
-		model.throttle_pedal * 100.0, model.brake_pedal * 100.0, assists]
+		model.throttle_pedal * 100.0, model.brake_pedal * 100.0,
+		FOV_MODE_NAMES[fov_mode], driver_camera.fov, horizontal_fov(driver_camera.fov),
+		assists]
 	message_label.text = model.last_shift_message
 	if show_calib:
 		var size: Vector2 = get_viewport().get_visible_rect().size
 		var aspect: float = size.x / maxf(size.y, 1.0)
 		var hfov: float = rad_to_deg(2.0 * atan(tan(deg_to_rad(driver_camera.fov) * 0.5) * aspect))
-		calib_label.text = "視角校正（Cで閉じる）
+		calib_label.text = "視角校正（Cで閉じる）現在: %s%s
+視角校正（Cで閉じる）
 画面（窓）の高さ %.1f cm　［ , / . で調整 ］
 目から画面まで %.0f cm　［ - / + で調整 ］
 垂直FOV %.1f°　水平FOV %.1f°
 実測に合わせると、画面が目に張る角度と一致します。
 周辺視野は再現できないので、首振りとミラーで確認してください。" % [
+			FOV_MODE_NAMES[fov_mode],
+			"" if fov_mode == 1 else "（校正値はGで校正にすると反映）",
 			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
 		_layout_hud()
 
@@ -1292,7 +1417,19 @@ func _run_self_test() -> bool:
 	if absf(m2.position.x + radius) > 0.35 or absf(m2.position.z + radius) > 0.35:
 		ok = false
 		print("FAIL: quarter-turn position does not match turning radius")
-	var vfov: float = rad_to_deg(2.0 * atan((display_height_m * 0.5) / viewing_distance_m))
+	var vfov: float = calibrated_vfov()
 	print("calibrated vertical FOV: %.2f deg (display %.3f m, distance %.3f m)" % [vfov, display_height_m, viewing_distance_m])
+	var saved_mode: int = fov_mode
+	for mode in range(3):
+		fov_mode = mode
+		_apply_fov()
+		var expect: float = vfov if mode == 1 else vfov_for_hfov(FOV_MODE_HFOV[mode])
+		print("FOV mode %d %s: vertical %.1f deg horizontal %.1f deg" % [
+			mode, FOV_MODE_NAMES[mode], driver_camera.fov, horizontal_fov(driver_camera.fov)])
+		if absf(driver_camera.fov - expect) > 0.01:
+			ok = false
+			print("FAIL: FOV mode ", mode, " expected ", expect)
+	fov_mode = saved_mode
+	_apply_fov()
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok

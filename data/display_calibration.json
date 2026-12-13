@@ -1,1 +1,8 @@
-{"comment": "Measure your own setup. display_height_m = physical height of the game window image (not the whole monitor if windowed); viewing_distance_m = eye to screen. Default approximates a MacBook Air 13.6-inch fullscreen (display height about 21.5 cm) viewed from 55 cm. Presets: MacBook 13.6in fullscreen ~0.215 m; 14in ~0.22 m; 24in 16:9 monitor fullscreen ~0.30 m; 27in 16:9 ~0.34 m. In game press C for the calibration panel: ,/. adjust display height, +/- adjust distance. Vertical FOV = 2*atan((display_height_m/2)/viewing_distance_m). This matches the angle the screen subtends at your eye; it cannot reproduce peripheral vision, so use head-look and mirrors as in a real car.", "display_height_m": 0.215, "viewing_distance_m": 0.55}
+{
+	"comment": "Measure your own setup. display_height_m = physical height of the game window image; viewing_distance_m = eye to screen. Used by 校正 (1:1) FOV mode. fov_mode: 0=標準 h65 default, 1=校正 1:1, 2=広角 h75; G cycles and saves. seat_fore_m/seat_height_m: virtual seat adjustment (I/K, U/J). See docs/vision.md.",
+	"display_height_m": 0.215,
+	"viewing_distance_m": 0.55,
+	"fov_mode": 0,
+	"seat_fore_m": 0.0,
+	"seat_height_m": 0.0
+}

@@ -21,12 +21,14 @@ fn dimensions_add_up() {
 #[test]
 fn turning_radius() {
     let c = car();
-    // 2.75 / tan(35 deg)
-    close(c.min_turning_radius_rear_axle(), 3.927, 0.005);
+    // 2.75 / tan(38.7 deg); max steer derived from official 5.0 m radius
+    // (outer front tyre centre definition, Japanese spec convention).
+    close(c.min_turning_radius_rear_axle(), 3.43, 0.01);
+    close(c.outer_front_tyre_radius(), 5.0, 0.01);
     assert!(c.outer_front_corner_radius() > c.min_turning_radius_rear_axle() + 1.0);
     // Outer-front vs inner-rear trajectory gap at full lock: ~2.2 m here.
     let diff = c.inner_wheel_difference();
-    close(diff, 2.23, 0.05);
+    close(diff, 2.31, 0.05);
 }
 
 #[test]

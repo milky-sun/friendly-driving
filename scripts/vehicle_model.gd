@@ -62,7 +62,7 @@ func ackermann_angles() -> Array:
 	var delta: float = steering_angle
 	if absf(delta) < 0.0001:
 		return [0.0, 0.0]
-	var track: float = float(data["dimensions_m"]["track_m"])
+	var track: float = float(data["dimensions_m"]["track_front_m"])
 	var frac: float = float(data["steering"]["ackermann_fraction"])
 	var radius: float = wheelbase / tan(absf(delta))  # to rear-axle centre
 	var inner: float = atan(wheelbase / maxf(radius - track * 0.5, 0.1))

@@ -49,15 +49,18 @@ check("wheelbase+overhangs = length",
 
 r_min = turning_radius(MAX_STEER)
 print(f"min turning radius (rear-axle centre): {r_min:.3f} m")
-check("min turning radius", r_min, 3.927, 0.005)
+check("min turning radius", r_min, 3.43, 0.01)
+outer_tyre = math.hypot(r_min + d["track_front_m"] / 2, L)
+print(f"outer front tyre radius at full lock: {outer_tyre:.3f} m (official turning radius 5.0 m)")
+check("official turning radius (outer tyre centre)", outer_tyre, 5.0, 0.01)
 
 outer_corner = math.hypot(r_min + W / 2, L + d["front_overhang_m"])
 print(f"outer front corner radius at full lock: {outer_corner:.3f} m")
 
-inner_diff = math.hypot(r_min + d["track_m"] / 2, L) - (r_min - d["track_m"] / 2)
+inner_diff = math.hypot(r_min + d["track_front_m"] / 2, L) - (r_min - d["track_rear_m"] / 2)
 print(f"inner-wheel difference at full lock: {inner_diff:.3f} m")
 # Outer-front vs inner-rear trajectory gap at full lock; ~2.2 m for this class.
-check("inner-wheel difference", inner_diff, 2.23, 0.05)
+check("inner-wheel difference", inner_diff, 2.31, 0.05)
 
 # Quarter turn at full lock ends at (R, R), heading 90 degrees.
 t_quarter = (math.pi / 2 * r_min) / 1.0
@@ -112,12 +115,12 @@ print(f"braking from 40 km/h wet (1 s reaction): {wet40:.2f} m")
 check("braking 40 km/h wet", wet40, 22.56, 0.05)
 print(f"max lateral accel dry: {dyn['mu_dry_asphalt']*G:.2f} m/s2, wet: {dyn['mu_wet_asphalt']*G:.2f} m/s2")
 # Ackermann at full lock: inner wheel steers more than outer.
-track = d["track_m"]
+track = d["track_front_m"]
 inner = math.degrees(math.atan(L / (r_min - track / 2)))
 outer = math.degrees(math.atan(L / (r_min + track / 2)))
 print(f"Ackermann full lock: inner {inner:.1f} deg, outer {outer:.1f} deg")
-check("ackermann inner", inner, 40.8, 0.2)
-check("ackermann outer", outer, 30.5, 0.2)
+check("ackermann inner", inner, 45.7, 0.2)
+check("ackermann outer", outer, 33.4, 0.2)
 # Load transfer under 0.5g braking: delta Fz = m*a*h/L.
 m = dyn["mass_kg"]; h = dyn["cg_height_m"]
 transfer = m * 0.5 * G * h / L
