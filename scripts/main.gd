@@ -140,6 +140,9 @@ func _ready() -> void:
 	if "--look-back" in OS.get_cmdline_user_args():
 		head_yaw = deg_to_rad(-165.0)
 		head_pitch = deg_to_rad(0.0)
+	if "--look-back-left" in OS.get_cmdline_user_args():
+		head_yaw = deg_to_rad(165.0)
+		head_pitch = deg_to_rad(0.0)
 	if "--no-help" in OS.get_cmdline_user_args():
 		show_help = false
 	if "--calib" in OS.get_cmdline_user_args():
@@ -879,19 +882,25 @@ func _build_hud() -> void:
 	hud_label.text = "ハンドル 0° 舵角 0.0°\nアクセル 0% ブレーキ 0%\n補助 四隅:off 予測進路:off 俯瞰:off"
 	hud_label.add_theme_font_size_override("font_size", 22)
 	vbox.add_child(hud_label)
-	# Top-right: controls help, readable size.
+	# Top-left: compact controls help (small footprint; H toggles).
 	var help_panel := _panel(layer)
+	var help_style := StyleBoxFlat.new()
+	help_style.bg_color = Color(0.05, 0.06, 0.08, 0.55)
+	help_style.set_corner_radius_all(8)
+	help_style.content_margin_left = 10
+	help_style.content_margin_right = 10
+	help_style.content_margin_top = 6
+	help_style.content_margin_bottom = 6
+	help_panel.add_theme_stylebox_override("panel", help_style)
 	help_label = Label.new()
-	help_label.add_theme_font_size_override("font_size", 16)
-	help_label.text = "W/S アクセル/ブレーキ　A/D ハンドル
-Sを踏みながら F: D方向 / R: P方向
-Q/E ウインカー　X ハザード　Space サイドブレーキ
-クリック→マウス首振り（Esc解除）
-F1 四隅　F2 予測進路　F3 俯瞰　M ミラー
-[ ] 左右クイックルック（長押し）
-I/K シート前後　U/J シート高さ
-C 校正　G 視野　N 周辺減光　H ヘルプ
-V 乾/湿　T リセット"
+	help_label.add_theme_font_size_override("font_size", 13)
+	help_label.add_theme_constant_override("line_spacing", 1)
+	help_label.text = "W/S アクセル/ブレーキ  A/D ハンドル
+S+F: D方向  S+R: P方向  Q/E ウインカー
+X ハザード  Space サイドブレーキ
+クリック→マウス首振り(Esc解除)  [ ] クイックルック
+F1四隅 F2進路 F3俯瞰  Mミラー  I/K・U/J シート
+C校正 G視野 N減光 V乾/湿  Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -1002,9 +1011,11 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		# Mouse = head-look. Human neck range, not a free camera.
-		# Right side allows torso twist for the reversing look-back.
-		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-165.0), deg_to_rad(115.0))
+		# Mouse = head-look. Neck + torso twist, not a free camera: both
+		# sides reach ~165 deg so the driver can look back over either
+		# shoulder (reversing, merging, blind-spot check). Quick-look [ ]
+		# stays ~70 deg for intersection glances.
+		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-165.0), deg_to_rad(165.0))
 		head_pitch = clampf(head_pitch - event.relative.y * 0.0022, deg_to_rad(-38.0), deg_to_rad(28.0))
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
@@ -1158,13 +1169,13 @@ func _update_camera() -> void:
 	# Neck pivot slightly behind/below the eye: turning the head moves the eye a little,
 	# which is how you lean to see around the A-pillar in a real car.
 	var neck_local: Vector3 = eye_local + Vector3(0, -0.08, 0.12)
-	var eff_yaw: float = clampf(head_yaw + quick_yaw, deg_to_rad(-165.0), deg_to_rad(115.0))
+	var eff_yaw: float = clampf(head_yaw + quick_yaw, deg_to_rad(-165.0), deg_to_rad(165.0))
 	var head_basis := Basis(Vector3.UP, eff_yaw) * Basis(Vector3.RIGHT, head_pitch)
 	var eye_offset: Vector3 = head_basis * (eye_local - neck_local)
-	# Torso twist when looking far right (reversing): shoulders rotate, so the
-	# head moves toward the cabin centre and slightly forward, clearing the
-	# driver's own seat back/headrest as in a real car.
-	var twist: float = clampf((-eff_yaw - deg_to_rad(80.0)) / deg_to_rad(70.0), 0.0, 1.0)
+	# Torso twist when looking far either side (reversing / blind spot):
+	# shoulders rotate, so the head moves toward the cabin centre and
+	# slightly forward, clearing the driver's own seat back/headrest.
+	var twist: float = clampf((absf(eff_yaw) - deg_to_rad(80.0)) / deg_to_rad(70.0), 0.0, 1.0)
 	eye_offset += Vector3(-0.35 * twist, 0.02 * twist, -0.15 * twist)
 	var eye_world: Vector3 = car_node.global_transform * (neck_local + eye_offset)
 	var look_dir: Vector3 = (car_node.global_transform.basis * head_basis * Vector3(0, 0, -1)).normalized()
