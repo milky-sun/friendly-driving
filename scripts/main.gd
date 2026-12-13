@@ -20,7 +20,7 @@ var indicator_lamps: Dictionary = {}
 var brake_lamps: Array[MeshInstance3D] = []
 
 var head_yaw: float = 0.0    # + = look left, human neck range
-var head_pitch: float = deg_to_rad(-8.0)  # + = look up; slight down-gaze default so dash edge + bonnet sit low in frame
+var head_pitch: float = deg_to_rad(-11.0)  # + = look up; -11 deg default: horizon upper-third, steering-wheel top (~21 deg below eye) just enters the calibrated frame bottom (-22 deg); dash rear edge (~40 deg below) physically cannot at 22 deg vFOV
 var viewing_distance_m: float
 var display_height_m: float
 
@@ -50,6 +50,7 @@ var mirror_borders: Array[ColorRect] = []
 var mirror_cameras: Array[Camera3D] = []
 var mirror_defs: Array[Dictionary] = []
 var screenshot_path: String = ""
+var fov_override_deg: float = 0.0  # QA only (--fov=45): FOV comparison shots; default stays calibrated
 var frame_count: int = 0
 var hold_demo_steering: bool = false
 
@@ -114,8 +115,11 @@ func _ready() -> void:
 	if "--look-left" in OS.get_cmdline_user_args():
 		head_yaw = deg_to_rad(45.0)
 	if "--look-left-down" in OS.get_cmdline_user_args():
-		head_yaw = deg_to_rad(85.0)
-		head_pitch = deg_to_rad(-32.0)
+		# Glance at the passenger seat: cushion centre is ~110 deg left / 38 deg
+		# down from the eye, backrest spans ~119-138 deg left. Yaw 112 / pitch
+		# -27 frames cushion + lower backrest diagonally (within neck range).
+		head_yaw = deg_to_rad(108.0)
+		head_pitch = deg_to_rad(-29.0)
 	if "--look-right" in OS.get_cmdline_user_args():
 		head_yaw = deg_to_rad(-40.0)
 	if "--look-back" in OS.get_cmdline_user_args():
@@ -125,6 +129,17 @@ func _ready() -> void:
 		show_help = false
 	if "--calib" in OS.get_cmdline_user_args():
 		show_calib = true
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--fov="):
+			fov_override_deg = float(arg.trim_prefix("--fov="))
+	if fov_override_deg > 0.0:
+		driver_camera.fov = fov_override_deg
+	if "--no-mirrors" in OS.get_cmdline_user_args():
+		mirrors_on = false
+	if "--no-hud" in OS.get_cmdline_user_args():
+		for panel in hud_panels:
+			panel.visible = false
+		message_label.visible = false
 	if "--drive-test" in OS.get_cmdline_user_args():
 		drive_test = true
 		DirAccess.make_dir_recursive_absolute(
@@ -138,6 +153,8 @@ func mat(color: Color, roughness: float = 0.85) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = color
 	m.roughness = roughness
+	if roughness > 0.8:
+		m.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	return m
 
 func unshaded(color: Color) -> StandardMaterial3D:
@@ -184,6 +201,9 @@ func cylinder(parent: Node, pos: Vector3, radius: float, height: float, material
 func eye_x_hint(data: Dictionary) -> float:
 	return float(data["eye_point_m"]["eye_lateral_m"])
 
+func eye_fwd_hint(data: Dictionary) -> float:
+	return float(data["eye_point_m"]["eye_forward_from_rear_axle_m"])
+
 func local_pos(x: float, y: float, forward: float) -> Vector3:
 	return Vector3(x, y, -forward)
 
@@ -196,7 +216,7 @@ func _build_environment() -> void:
 	e.background_color = Color(0.45, 0.62, 0.8)
 	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	e.ambient_light_color = Color(0.75, 0.8, 0.85)
-	e.ambient_light_energy = 0.55
+	e.ambient_light_energy = 0.72
 	env.environment = e
 	add_child(env)
 	var sun := DirectionalLight3D.new()
@@ -236,7 +256,7 @@ func _build_ground() -> void:
 	var wall2 := mat(Color(0.42, 0.5, 0.58))
 	var roof_mat := mat(Color(0.25, 0.26, 0.28))
 	var win_mat := mat(Color(0.16, 0.22, 0.3), 0.3)
-	for spec in [[-18.0, 8.0, -25.0, 14.0, 10.0], [20.0, 12.0, -45.0, 16.0, 12.0],
+	for spec in [[-18.0, 8.0, -25.0, 14.0, 10.0], [27.0, 12.0, -58.0, 16.0, 12.0],
 			[-22.0, 6.0, 15.0, 12.0, 10.0], [18.0, 5.0, 18.0, 10.0, 8.0]]:
 		var bx: float = spec[0]
 		var bh: float = spec[1]
@@ -260,6 +280,105 @@ func _make_cone(pos: Vector3) -> void:
 
 # ---------------------------------------------------------------- car
 
+
+# Front seat built from primitives but with a readable silhouette: cushion with
+# front roll + side bolsters + warm centre insert + stitch lines, contoured
+# backrest (insert, bolsters, shoulder taper, rear shell + map pocket),
+# headrest on chrome posts. seat_x = cushion centre, eye_fwd = eye position.
+func _build_front_seat(car: Node3D, seat_x: float, eye_fwd: float, m: Dictionary) -> void:
+	var fabric: Material = m["fabric"]
+	var insert: Material = m["insert"]
+	var bolster: Material = m["bolster"]
+	var accent: Material = m["accent"]
+	var chrome: Material = m["chrome"]
+	var dark: Material = m["dark"]
+	var cushion_fwd: float = eye_fwd - 0.28
+	# Slide rails + pedestal.
+	for dx in [-0.18, 0.18]:
+		box(car, local_pos(seat_x + dx, 0.47, cushion_fwd), Vector3(0.05, 0.04, 0.52), chrome)
+	box(car, local_pos(seat_x, 0.53, cushion_fwd), Vector3(0.44, 0.1, 0.42), dark)
+	# Cushion: skirt, main pad, front roll, bolsters, insert, stitching.
+	box(car, local_pos(seat_x, 0.57, cushion_fwd), Vector3(0.56, 0.07, 0.56), bolster)
+	box(car, local_pos(seat_x, 0.64, cushion_fwd), Vector3(0.54, 0.13, 0.54), fabric)
+	cylinder(car, local_pos(seat_x, 0.66, cushion_fwd + 0.27), 0.075, 0.48, fabric,
+		Vector3(0, 0, PI * 0.5))
+	for side in [-1.0, 1.0]:
+		box(car, local_pos(seat_x + side * 0.235, 0.7, cushion_fwd),
+			Vector3(0.09, 0.11, 0.5), bolster, Vector3(0, 0, deg_to_rad(-side * 16.0)))
+	box(car, local_pos(seat_x, 0.71, cushion_fwd - 0.02), Vector3(0.34, 0.025, 0.42), insert)
+	for dz in [-0.16, 0.0, 0.16]:
+		box(car, local_pos(seat_x, 0.725, cushion_fwd - 0.02 + dz),
+			Vector3(0.34, 0.003, 0.004), accent)
+	for dx in [-0.11, 0.11]:
+		box(car, local_pos(seat_x + dx, 0.725, cushion_fwd - 0.02),
+			Vector3(0.004, 0.003, 0.42), accent)
+	# Backrest on a reclined pivot (top rearward), children in pivot space:
+	# +y up the back, -z toward the front of the car.
+	var pivot := Node3D.new()
+	pivot.position = local_pos(seat_x, 0.7, eye_fwd - 0.53)
+	pivot.rotation.x = deg_to_rad(10.0)
+	car.add_child(pivot)
+	box(pivot, Vector3(0, 0.3, 0), Vector3(0.54, 0.6, 0.15), fabric)
+	box(pivot, Vector3(0, 0.56, -0.01), Vector3(0.44, 0.14, 0.14), fabric)  # shoulder taper
+	box(pivot, Vector3(0, 0.32, -0.085), Vector3(0.33, 0.46, 0.03), insert)
+	for dy in [0.16, 0.32, 0.48]:
+		box(pivot, Vector3(0, dy, -0.102), Vector3(0.33, 0.008, 0.005), accent)
+	for side in [-1.0, 1.0]:
+		box(pivot, Vector3(side * 0.235, 0.3, -0.04), Vector3(0.09, 0.54, 0.18),
+			bolster, Vector3(0, 0, deg_to_rad(-side * 8.0)))
+	# Rear shell + map pocket (what the look-back / mirror sees).
+	box(pivot, Vector3(0, 0.3, 0.085), Vector3(0.5, 0.58, 0.025), bolster)
+	box(pivot, Vector3(0, 0.18, 0.1), Vector3(0.38, 0.24, 0.012), fabric)
+	box(pivot, Vector3(0, 0.3, 0.108), Vector3(0.38, 0.016, 0.006), accent)
+	# Insert side seams (vertical) so the insert reads as upholstery panels.
+	for dx in [-0.11, 0.11]:
+		box(pivot, Vector3(dx, 0.32, -0.102), Vector3(0.005, 0.46, 0.005), accent)
+	# Seatbelt parked: strap hangs vertically along the outer side of the
+	# backrest (unoccupied), buckle with red release at the inner cushion edge.
+	var outer: float = signf(seat_x)
+	box(pivot, Vector3(outer * 0.27, 0.34, -0.03), Vector3(0.045, 0.62, 0.008), dark)
+	box(pivot, Vector3(outer * 0.27, 0.08, -0.05), Vector3(0.05, 0.09, 0.02), chrome)
+	box(car, local_pos(seat_x - outer * 0.24, 0.74, cushion_fwd - 0.18),
+		Vector3(0.05, 0.09, 0.07), dark)
+	box(car, local_pos(seat_x - outer * 0.24, 0.79, cushion_fwd - 0.18),
+		Vector3(0.035, 0.015, 0.045), unshaded(Color(0.75, 0.12, 0.1)))
+	# Headrest on chrome posts, with insert + piping.
+	for dx in [-0.09, 0.09]:
+		cylinder(pivot, Vector3(dx, 0.65, 0.01), 0.012, 0.16, chrome)
+	box(pivot, Vector3(0, 0.78, 0.01), Vector3(0.27, 0.19, 0.11), fabric)
+	box(pivot, Vector3(0, 0.78, -0.055), Vector3(0.18, 0.12, 0.025), insert)
+	box(pivot, Vector3(0, 0.88, 0.01), Vector3(0.27, 0.008, 0.11), accent)
+
+# Door card: two-tone panels, armrest with switch pack, pull handle, speaker,
+# pocket line. side = -1 left / +1 right; fwd_c = panel centre.
+func _build_door_card(car: Node3D, side: float, width: float, fwd_c: float, m: Dictionary) -> void:
+	var x_panel: float = side * (width * 0.5 - 0.1)
+	var x_in: float = side * (width * 0.5 - 0.135)
+	box(car, local_pos(x_panel, 0.88, fwd_c), Vector3(0.04, 0.24, 1.2), m["interior"])
+	box(car, local_pos(x_panel, 0.71, fwd_c), Vector3(0.04, 0.16, 1.2), m["fabric"])
+	box(car, local_pos(x_panel, 0.52, fwd_c), Vector3(0.04, 0.24, 1.2), m["dash"])
+	box(car, local_pos(x_in, 0.63, fwd_c), Vector3(0.03, 0.01, 1.1), m["accent"])
+	# Armrest + lighter top pad + window switch pack at its front end.
+	box(car, local_pos(side * (width * 0.5 - 0.16), 0.8, fwd_c - 0.05),
+		Vector3(0.09, 0.06, 0.62), m["dash"])
+	box(car, local_pos(side * (width * 0.5 - 0.16), 0.835, fwd_c - 0.05),
+		Vector3(0.085, 0.015, 0.6), m["interior"])
+	box(car, local_pos(side * (width * 0.5 - 0.16), 0.845, fwd_c + 0.2),
+		Vector3(0.07, 0.012, 0.16), m["dark"])
+	for i in range(3):
+		box(car, local_pos(side * (width * 0.5 - 0.16), 0.853, fwd_c + 0.15 + float(i) * 0.05),
+			Vector3(0.035, 0.006, 0.03), m["chrome"])
+	# Pull handle with dark recess behind it.
+	box(car, local_pos(x_in, 0.93, fwd_c + 0.38), Vector3(0.03, 0.07, 0.3), m["dark"])
+	box(car, local_pos(side * (width * 0.5 - 0.155), 0.93, fwd_c + 0.38),
+		Vector3(0.035, 0.035, 0.24), m["chrome"])
+	# Speaker (concentric cylinders) + door pocket line.
+	cylinder(car, local_pos(x_in, 0.52, fwd_c + 0.42), 0.095, 0.03, m["dark"],
+		Vector3(0, 0, PI * 0.5))
+	cylinder(car, local_pos(side * (width * 0.5 - 0.145), 0.52, fwd_c + 0.42), 0.06, 0.032,
+		m["interior"], Vector3(0, 0, PI * 0.5))
+	box(car, local_pos(x_in, 0.42, fwd_c - 0.1), Vector3(0.025, 0.03, 0.8), m["dark"])
+
 func _build_car() -> Node3D:
 	var d: Dictionary = car_data["dimensions_m"]
 	var length: float = float(d["length_m"])
@@ -278,10 +397,24 @@ func _build_car() -> Node3D:
 	car.name = "Car"
 	var body_mat := mat(Color(0.16, 0.28, 0.45), 0.35)
 	var dark := mat(Color(0.12, 0.12, 0.14), 0.9)
-	var interior := mat(Color(0.32, 0.33, 0.36), 0.95)
-	var trim := mat(Color(0.62, 0.6, 0.56), 0.95)  # pillar / headliner trim, light like a real cabin
-	var dash_mat := mat(Color(0.2, 0.2, 0.22), 0.9)
-	var seat_mat := mat(Color(0.45, 0.47, 0.52), 0.98)  # lighter fabric so seats read against trim
+	# Interior palette: deliberately separated values/hues so primitive shapes
+	# stay readable under flat llvmpipe lighting (warm inserts vs cool fabric
+	# vs dark dash vs light headliner trim).
+	var interior := mat(Color(0.42, 0.43, 0.46), 0.95)
+	var trim := mat(Color(0.74, 0.72, 0.68), 0.95)  # pillar / headliner trim, light like a real cabin
+	var dash_mat := mat(Color(0.27, 0.27, 0.3), 0.9)
+	var dash_top := mat(Color(0.34, 0.34, 0.38), 0.95)
+	var seat_mat := mat(Color(0.52, 0.55, 0.61), 0.98)
+	var seat_insert := mat(Color(0.64, 0.61, 0.56), 0.98)  # warm centre inserts
+	var seat_bolster := mat(Color(0.35, 0.37, 0.44), 0.98)
+	var accent := mat(Color(0.52, 0.48, 0.43), 0.9)  # stitching / piping
+	var chrome := mat(Color(0.75, 0.78, 0.82), 0.35)
+	var carpet := mat(Color(0.17, 0.19, 0.25), 1.0)
+	var body_light := mat(Color(0.2, 0.33, 0.52), 0.35)
+	var body_seam := mat(Color(0.13, 0.24, 0.4), 0.6)
+	var mats := {"fabric": seat_mat, "insert": seat_insert, "bolster": seat_bolster,
+		"accent": accent, "chrome": chrome, "dark": dark, "interior": interior,
+		"trim": trim, "dash": dash_mat}
 	var glass := StandardMaterial3D.new()
 	glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	glass.albedo_color = Color(0.6, 0.8, 0.9, 0.16)
@@ -296,11 +429,16 @@ func _build_car() -> Node3D:
 	box(car, local_pos(0, 0.58, -rear_over + rear_clip_len * 0.5), Vector3(width, 0.8, rear_clip_len), body_mat)
 	for side in [-1.0, 1.0]:
 		box(car, local_pos(side * (width * 0.5 - 0.04), 0.58, 1.0), Vector3(0.08, 0.8, 2.7), body_mat)
-		# Interior door trim + armrest + pull handle, both sides.
-		box(car, local_pos(side * (width * 0.5 - 0.1), 0.72, 1.35), Vector3(0.04, 0.52, 1.15), interior)
-		box(car, local_pos(side * (width * 0.5 - 0.14), 0.78, 1.3), Vector3(0.07, 0.06, 0.55), dash_mat)
-		box(car, local_pos(side * (width * 0.5 - 0.12), 0.92, 1.72), Vector3(0.04, 0.04, 0.22), dark)
-	box(car, local_pos(0, 0.42, 1.0), Vector3(width * 0.92, 0.08, 2.7), interior)
+		_build_door_card(car, side, width, 1.35, mats)   # front door
+		_build_door_card(car, side, width, 0.28, mats)   # rear door
+	box(car, local_pos(0, 0.42, 1.0), Vector3(width * 0.92, 0.08, 2.7), carpet)
+	# Floor mats with accent borders + driver pedals (look-down readability).
+	for mx in [-0.38, 0.38]:
+		box(car, local_pos(mx, 0.465, 1.55), Vector3(0.46, 0.012, 0.6), interior)
+		box(car, local_pos(mx, 0.472, 1.55), Vector3(0.4, 0.006, 0.54), carpet)
+	for px in [0.3, 0.44]:
+		box(car, local_pos(px, 0.56, 2.02), Vector3(0.09, 0.2, 0.03), dark,
+			Vector3(deg_to_rad(-28.0), 0, 0))
 	# Bonnet (estimate shape, Sienta-class tall minivan): short and sloping down
 	# from the cowl (fwd 2.42, y 1.02) to a low nose (fwd 3.50, y 0.85), in two
 	# segments so the leading edge drops away. Eye at y 1.34 sees the nose edge
@@ -312,6 +450,17 @@ func _build_car() -> Node3D:
 	# Fender shoulders either side of the bonnet, slightly lower than its centre.
 	for side in [-1.0, 1.0]:
 		sloped_panel(car, side * (width * 0.5 - 0.09), 0.18, 0.05, 2.40, 0.99, 3.45, 0.83, body_mat)
+	# Hood surface reading: centre panel slightly lighter, pressed crease lines,
+	# dark shut-line seams at the edges, fender-top highlights, nose edge strip.
+	# Without these the hood is one flat blue slab in the forward view.
+	for side in [-1.0, 1.0]:
+		sloped_panel(car, side * 0.44, 0.01, 0.002, 2.42, 1.056, 3.02, 0.988, body_seam)
+		sloped_panel(car, side * 0.44, 0.01, 0.002, 3.02, 0.986, 3.46, 0.88, body_seam)
+		sloped_panel(car, side * 0.3, 0.016, 0.002, 2.42, 1.056, 3.02, 0.988, body_light)
+		sloped_panel(car, side * 0.3, 0.016, 0.002, 3.02, 0.986, 3.46, 0.88, body_light)
+		sloped_panel(car, side * (width * 0.5 - 0.1), 0.014, 0.004, 2.42, 1.018, 3.44, 0.858, body_seam)
+		sloped_panel(car, side * (width * 0.5 - 0.09), 0.07, 0.004, 2.42, 1.016, 3.44, 0.856, body_light)
+	box(car, local_pos(0, 0.862, 3.49), Vector3(width * 0.8, 0.018, 0.035), body_light)
 	# Cowl panel + parked wipers at the windshield base.
 	box(car, local_pos(0, 1.0, 2.38), Vector3(width * 0.9, 0.05, 0.16), dark)
 	for side in [-1.0, 1.0]:
@@ -358,7 +507,7 @@ func _build_car() -> Node3D:
 	# recessed lower body, passenger shelf, vents strip, angled centre stack.
 	# Top edge sits ~20 deg below the eye's horizontal, so forward view shows
 	# only its edge; looking down reveals the shaping instead of a box face.
-	sloped_panel(car, 0, width * 0.9, 0.05, 2.42, 1.0, 2.04, 0.93, dash_mat)
+	sloped_panel(car, 0, width * 0.9, 0.05, 2.42, 1.0, 2.04, 0.93, dash_top)
 	box(car, local_pos(0, 0.78, 2.2), Vector3(width * 0.9, 0.3, 0.3), dash_mat)
 	box(car, local_pos(-0.42, 0.9, 2.06), Vector3(0.62, 0.04, 0.2), interior)  # passenger shelf
 	box(car, local_pos(0, 0.9, 2.05), Vector3(width * 0.86, 0.05, 0.03), dark)  # vents strip
@@ -368,30 +517,89 @@ func _build_car() -> Node3D:
 	box(car, local_pos(-0.42, 0.86, 2.03), Vector3(0.3, 0.03, 0.02), dark)
 	box(car, local_pos(0, 0.84, 2.04), Vector3(width * 0.86, 0.035, 0.02), trim)
 	box(car, local_pos(0.42, 0.72, 2.04), Vector3(0.55, 0.26, 0.02), dash_mat)
+	# Dash-top reading: stitch line along the rear edge, defroster slots,
+	# passenger airbag seam, so the top pad is a shaped surface, not a slab.
+	box(car, local_pos(0, 0.942, 2.045), Vector3(width * 0.86, 0.008, 0.016), accent)
+	for i in range(6):
+		box(car, local_pos(-0.6 + float(i) * 0.24, 1.012, 2.34),
+			Vector3(0.15, 0.006, 0.035), dark, Vector3(deg_to_rad(10.0), 0, 0))
+	sloped_panel(car, -0.42, 0.5, 0.006, 2.3, 1.008, 2.12, 0.975, dash_mat)
+	# Air vents with slats: both dash ends + centre pair.
+	for vx in [-0.68, -0.12, 0.12, 0.68]:
+		box(car, local_pos(vx, 0.905, 2.035), Vector3(0.15, 0.07, 0.025), dark)
+		for i in range(3):
+			box(car, local_pos(vx, 0.885 + float(i) * 0.02, 2.02),
+				Vector3(0.13, 0.006, 0.008), chrome)
 	# Instrument cluster: small hood + display face, in front of the driver.
 	sloped_panel(car, eye_x_hint(car_data), 0.36, 0.04, 2.3, 1.03, 2.12, 0.99, dash_mat)
 	box(car, local_pos(eye_x_hint(car_data), 0.97, 2.1), Vector3(0.3, 0.12, 0.02),
 		unshaded(Color(0.1, 0.2, 0.3)), Vector3(deg_to_rad(12.0), 0, 0))
 	# Centre stack: display on a stalk + angled control panel below it.
-	box(car, local_pos(0, 1.06, 2.16), Vector3(0.3, 0.18, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
+	box(car, local_pos(0, 1.05, 2.18), Vector3(0.26, 0.15, 0.03), unshaded(Color(0.08, 0.14, 0.2)))
 	box(car, local_pos(0, 0.88, 2.08), Vector3(0.34, 0.22, 0.04), interior,
 		Vector3(deg_to_rad(18.0), 0, 0))
-	box(car, local_pos(0, 0.6, 1.42), Vector3(0.3, 0.32, 0.72), interior)  # console top y 0.76, below cushion sightline
+	# Cluster dials: two ringed gauges with needles on the display face.
+	for dx in [-0.085, 0.085]:
+		cylinder(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.088), 0.037, 0.012,
+			chrome, Vector3(PI * 0.5, 0, 0))
+		cylinder(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.082), 0.031, 0.014,
+			unshaded(Color(0.16, 0.26, 0.36)), Vector3(PI * 0.5, 0, 0))
+		box(car, local_pos(eye_x_hint(car_data) + dx, 0.975, 2.074),
+			Vector3(0.005, 0.026, 0.004), accent, Vector3(0, 0, deg_to_rad(35.0)))
+	# Centre screen UI: map-ish lines + route, so it reads as a display.
+	box(car, local_pos(-0.05, 1.05, 2.162), Vector3(0.006, 0.13, 0.004),
+		unshaded(Color(0.55, 0.7, 0.8)))
+	box(car, local_pos(0.02, 1.02, 2.162), Vector3(0.2, 0.006, 0.004),
+		unshaded(Color(0.55, 0.7, 0.8)))
+	box(car, local_pos(0.03, 1.07, 2.16), Vector3(0.14, 0.007, 0.004),
+		unshaded(Color(0.95, 0.55, 0.15)), Vector3(0, 0, deg_to_rad(24.0)))
+	# Climate knobs + hazard button on the centre stack.
+	for dx in [-0.1, 0.1]:
+		cylinder(car, local_pos(dx, 0.82, 2.045), 0.036, 0.03, chrome,
+			Vector3(PI * 0.5, 0, 0))
+	box(car, local_pos(0, 0.93, 2.03), Vector3(0.035, 0.025, 0.02),
+		unshaded(Color(0.8, 0.12, 0.1)))
+	# Steering column shroud between wheel and dash.
+	box(car, local_pos(eye_x_hint(car_data), 0.9, eye_fwd_hint(car_data) + 0.62),
+		Vector3(0.13, 0.09, 0.2), dash_mat, Vector3(deg_to_rad(-14.0), 0, 0))
+	# Centre console: body, bridge to dash, shifter with gate plate, cupholders,
+	# handbrake, armrest lid. Top ~0.76 m, below the cushion sightline.
+	box(car, local_pos(0, 0.58, 1.36), Vector3(0.24, 0.32, 0.82), dash_mat)
+	box(car, local_pos(0, 0.7, 1.84), Vector3(0.26, 0.42, 0.2), dash_mat)
+	box(car, local_pos(0, 0.75, 1.36), Vector3(0.22, 0.025, 0.78), interior)
+	box(car, local_pos(0, 0.766, 1.64), Vector3(0.15, 0.012, 0.27), dark)  # gate plate
+	box(car, local_pos(-0.02, 0.774, 1.64), Vector3(0.018, 0.006, 0.22), chrome)  # slot
+	for i in range(4):  # P R N D markers beside the slot
+		box(car, local_pos(0.035, 0.774, 1.73 - float(i) * 0.06),
+			Vector3(0.028, 0.006, 0.02), unshaded(Color(0.9, 0.9, 0.9)))
+	cylinder(car, local_pos(-0.02, 0.85, 1.68), 0.013, 0.18, chrome,
+		Vector3(deg_to_rad(14.0), 0, 0))
+	box(car, local_pos(-0.02, 0.95, 1.705), Vector3(0.055, 0.075, 0.095), dark)
+	box(car, local_pos(-0.02, 0.99, 1.705), Vector3(0.045, 0.012, 0.08), chrome)
+	for cx in [-0.058, 0.058]:  # cupholders: rim + dark well
+		cylinder(car, local_pos(cx, 0.764, 1.32), 0.05, 0.01, chrome)
+		cylinder(car, local_pos(cx, 0.768, 1.32), 0.042, 0.012, dark)
+	# Handbrake lever on the driver side of the console + armrest lid behind.
+	box(car, local_pos(0.09, 0.8, 1.08), Vector3(0.035, 0.04, 0.3), dark,
+		Vector3(deg_to_rad(-16.0), 0, 0))
+	box(car, local_pos(0, 0.78, 0.98), Vector3(0.24, 0.05, 0.3), seat_bolster)
+	box(car, local_pos(0, 0.808, 0.98), Vector3(0.2, 0.008, 0.26), seat_insert)
 	var eye: Dictionary = car_data["eye_point_m"]
 	var eye_x: float = float(eye["eye_lateral_m"])
 	var eye_fwd: float = float(eye["eye_forward_from_rear_axle_m"])
 	for seat_x in [eye_x, -eye_x]:
-		box(car, local_pos(seat_x, 0.62, eye_fwd - 0.28), Vector3(0.56, 0.16, 0.55), seat_mat)
-		box(car, local_pos(seat_x, 0.97, eye_fwd - 0.58), Vector3(0.54, 0.7, 0.16),
-			seat_mat, Vector3(deg_to_rad(10.0), 0, 0))
-		# Headrest on posts - visible in the rear-view mirror and look-back.
-		box(car, local_pos(seat_x, 1.42, eye_fwd - 0.66), Vector3(0.26, 0.18, 0.1), seat_mat)
+		_build_front_seat(car, seat_x, eye_fwd, mats)
 	# Rear bench + three headrests + parcel shelf, so reversing look-back sees
 	# seat backs/headrests framed by the rear glass instead of empty space.
 	box(car, local_pos(0, 0.82, 0.05), Vector3(width * 0.85, 0.48, 0.18), seat_mat)
 	box(car, local_pos(0, 0.6, 0.32), Vector3(width * 0.85, 0.14, 0.45), seat_mat)
 	for hx in [-0.45, 0.0, 0.45]:
-		box(car, local_pos(hx, 1.16, 0.0), Vector3(0.24, 0.16, 0.09), seat_mat)
+		box(car, local_pos(hx, 0.82, 0.15), Vector3(0.36, 0.36, 0.025), seat_insert)
+		box(car, local_pos(hx, 0.685, 0.34), Vector3(0.36, 0.02, 0.36), seat_insert)
+		for dx in [-0.07, 0.07]:
+			cylinder(car, local_pos(hx + dx, 1.08, 0.0), 0.011, 0.1, chrome)
+		box(car, local_pos(hx, 1.18, 0.0), Vector3(0.24, 0.16, 0.09), seat_mat)
+		box(car, local_pos(hx, 1.18, 0.05), Vector3(0.16, 0.1, 0.02), seat_insert)
 	box(car, local_pos(0, 0.98, -0.2), Vector3(width * 0.86, 0.04, 0.3), interior)
 	# Rear window frame: header, sill and thick D-pillars around the rear glass.
 	box(car, local_pos(0, 1.56, cabin_rear + 0.02), Vector3(width * 0.92, 0.14, 0.07), trim)
@@ -413,19 +621,24 @@ func _build_car() -> Node3D:
 	torus.rotation.x = PI * 0.5  # TorusMesh lies flat (XZ); stand it up facing the driver
 	steering_wheel_node.add_child(torus)
 	box(steering_wheel_node, Vector3.ZERO, Vector3(0.32, 0.04, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
-	box(steering_wheel_node, Vector3(0, 0, 0.01), Vector3(0.13, 0.1, 0.05), mat(Color(0.34, 0.34, 0.38), 0.7))
+	box(steering_wheel_node, Vector3(0, 0, 0.01), Vector3(0.11, 0.085, 0.045), mat(Color(0.3, 0.3, 0.34), 0.7))
+	cylinder(steering_wheel_node, Vector3(0, 0, 0.035), 0.022, 0.008, chrome, Vector3(PI * 0.5, 0, 0))
 	box(steering_wheel_node, Vector3(0, -0.09, 0), Vector3(0.045, 0.17, 0.035), mat(Color(0.4, 0.4, 0.44), 0.7))
 	# Column stalks, Japanese RHD convention: indicator on the RIGHT of the
 	# column (push down = left turn, up = right turn), wiper on the LEFT.
 	box(car, local_pos(eye_x + 0.2, 0.94, eye_fwd + 0.4), Vector3(0.16, 0.025, 0.025), dark)
 	box(car, local_pos(eye_x - 0.2, 0.94, eye_fwd + 0.4), Vector3(0.16, 0.025, 0.025), dark)
 	# Soft cabin fill light so the interior is not pitch black (daylight through glass).
-	var cabin_light := OmniLight3D.new()
-	cabin_light.position = local_pos(0, 1.45, 1.2)
-	cabin_light.light_energy = 0.35
-	cabin_light.omni_range = 2.6
-	cabin_light.shadow_enabled = false
-	car.add_child(cabin_light)
+	# Daylight fill through the glass: front + rear dome fills so the cabin
+	# reads as shapes instead of murky dark grey under software rendering.
+	for spec in [[1.35, 0.55], [0.15, 0.4]]:
+		var cabin_light := OmniLight3D.new()
+		cabin_light.position = local_pos(0, 1.48, spec[0])
+		cabin_light.light_energy = spec[1]
+		cabin_light.light_color = Color(1.0, 0.96, 0.9)
+		cabin_light.omni_range = 3.2
+		cabin_light.shadow_enabled = false
+		car.add_child(cabin_light)
 	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
 	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.26, 0.09, 0.03), dark)
 	for side in [-1.0, 1.0]:
@@ -435,12 +648,12 @@ func _build_car() -> Node3D:
 	for side in [-1.0, 1.0]:
 		var key: String = "left" if side < 0.0 else "right"
 		# Note: car's left is x negative in data coordinates (x = right).
-		var front_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.82, front_bumper - 0.02),
+		var front_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.73, front_bumper - 0.02),
 			Vector3(0.24, 0.1, 0.04), unshaded(Color(0.45, 0.25, 0.05)))
 		var rear_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.92, -rear_over + 0.02),
 			Vector3(0.24, 0.1, 0.04), unshaded(Color(0.45, 0.25, 0.05)))
 		indicator_lamps[key] = [front_lamp, rear_lamp]
-		box(car, local_pos(side * (width * 0.5 - 0.32), 0.8, front_bumper - 0.02),
+		box(car, local_pos(side * (width * 0.5 - 0.32), 0.72, front_bumper - 0.02),
 			Vector3(0.3, 0.12, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
 		var brake := box(car, local_pos(side * (width * 0.5 - 0.38), 0.92, -rear_over + 0.02),
 			Vector3(0.26, 0.11, 0.04), unshaded(Color(0.4, 0.05, 0.05)))
@@ -742,7 +955,7 @@ func _input(event: InputEvent) -> void:
 			KEY_T:
 				model.reset()
 				head_yaw = 0.0
-				head_pitch = deg_to_rad(-8.0)
+				head_pitch = deg_to_rad(-11.0)
 			KEY_V:
 				var dyn: Dictionary = car_data["dynamics"]
 				var wet: bool = model.surface_mu > float(dyn["mu_wet_asphalt"]) + 0.01
