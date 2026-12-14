@@ -114,3 +114,17 @@ fn dynamics_numbers() {
     let zeta = c.steering_damping_ratio();
     assert!(zeta > 0.4 && zeta < 0.9, "zeta {zeta}");
 }
+
+#[test]
+fn slope_gravity() {
+    let c = car();
+    // Gentle 7% and steep 11% school slope (施行規則別表第3 ranges).
+    close(c.slope_gravity_accel(0.07), 0.68, 0.01);
+    close(c.slope_gravity_accel(0.11), 1.07, 0.01);
+    close(c.slope_gravity_accel(0.0), 0.0, 1e-12);
+    // Creep torque cap between the two: holds gentle, rolls back on steep.
+    assert!(c.creep_accel_m_s2 > c.slope_gravity_accel(0.07));
+    assert!(c.creep_accel_m_s2 < c.slope_gravity_accel(0.11));
+    // Parking brake / brake system capability far exceeds slope gravity.
+    assert!(c.max_brake_decel_m_s2 > c.slope_gravity_accel(0.125));
+}

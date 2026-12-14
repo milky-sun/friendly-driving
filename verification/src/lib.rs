@@ -37,6 +37,7 @@ pub struct CarData {
     pub rolling_resistance_coeff: f64,
     pub steering_inertia: f64,
     pub steering_damping: f64,
+    pub creep_accel_m_s2: f64,
     pub aligning_stiffness_high: f64,
 }
 
@@ -92,6 +93,7 @@ impl CarData {
             rolling_resistance_coeff: json_number(&text, "rolling_resistance_coeff"),
             steering_inertia: json_number(&text, "inertia_kg_m2_road_wheel_equiv"),
             steering_damping: json_number(&text, "damping_nm_s_per_rad"),
+            creep_accel_m_s2: json_number(&text, "creep_accel_m_s2"),
             aligning_stiffness_high: json_number(&text, "aligning_stiffness_high_speed_nm_per_rad"),
         }
     }
@@ -187,6 +189,15 @@ impl CarData {
     /// Steering return damping ratio at speed: c / (2*sqrt(k*I)).
     pub fn steering_damping_ratio(&self) -> f64 {
         self.steering_damping / (2.0 * (self.aligning_stiffness_high * self.steering_inertia).sqrt())
+    }
+
+    /// Gravity acceleration along a slope of the given grade (rise/run),
+    /// positive uphill = decelerating: a = g*sin(atan(grade)).
+    /// School slope: gentle 7% -> 0.68 m/s2, steep 11% -> 1.07 m/s2.
+    /// AT creep torque cap (0.85 m/s2) sits between them: creep holds the
+    /// gentle slope, rolls back on the steep one.
+    pub fn slope_gravity_accel(&self, grade: f64) -> f64 {
+        G * grade / (1.0 + grade * grade).sqrt()
     }
 
     /// Does the body fit in a parking bay, and with what margin per side/end?

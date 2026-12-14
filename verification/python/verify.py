@@ -151,7 +151,7 @@ k = st["aligning_stiffness_high_speed_nm_per_rad"]
 c = st["damping_nm_s_per_rad"]; inertia = st["inertia_kg_m2_road_wheel_equiv"]
 zeta = c / (2 * math.sqrt(k * inertia))
 print(f"steering return damping ratio at speed: {zeta:.2f}")
-check("steering damping ratio", zeta, 0.58, 0.02)
+check("steering damping ratio", zeta, 0.42, 0.02)
 ang = math.radians(20.0); vel = 0.0; dt = 1/240; settle = None; overshoot = 0.0
 for i in range(240*4):
     torque = -k * ang - c * vel - st["friction_torque_nm"] * math.tanh(vel/0.02)
@@ -177,6 +177,18 @@ for label, side_sign in (("left", -1.0), ("right", 1.0)):
     ang = math.degrees(math.atan2(eye["eye_lateral_m"] - corner_x,
                                   corner_fwd - eye["eye_forward_from_rear_axle_m"]))
     print(f"eye angle to {label} front corner: {ang:.1f} deg")
+
+# Slope gravity (school slope: gentle 7%, steep 11%; height 1.54 m).
+def slope_accel(grade):
+    return G * grade / math.sqrt(1.0 + grade * grade)
+for grade in (0.07, 0.11):
+    print(f"slope gravity {grade*100:.0f}%: {slope_accel(grade):.3f} m/s2")
+check("slope gravity 7%", slope_accel(0.07), 0.68, 0.01)
+check("slope gravity 11%", slope_accel(0.11), 1.07, 0.01)
+creep_cap = CAR["powertrain_at"]["creep_accel_m_s2"]
+print(f"creep torque cap: {creep_cap:.2f} m/s2 (holds 7%, rolls back on 11%)")
+check("creep cap between slope gravities",
+      1.0 if slope_accel(0.07) < creep_cap < slope_accel(0.11) else 0.0, 1.0, 0.0)
 
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)

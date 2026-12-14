@@ -24,7 +24,8 @@
     "max_road_wheel_angle_deg derived from official 5.0 m turning radius (outer front tyre centre track), not published directly",
     "all eye_point_m values (manufacturers do not publish eye point; right-hand drive)",
     "all dynamics values: front weight fraction, CG height, cornering stiffness, steering inertia/damping/friction, trail, CdA - defensible class estimates, not measured from a specific car",
-    "mu values are typical passenger-tire ranges from literature, not a specific tire compound measurement"
+    "mu values are typical passenger-tire ranges from literature, not a specific tire compound measurement",
+    "creep_accel_m_s2 0.85: AT creep torque cap chosen so creep holds a 7% grade (0.68 m/s2) but rolls back on 11% (1.07 m/s2), as many real AT cars do"
   ],
   "eye_point_m": {
     "eye_forward_from_rear_axle_m": 1.55,
@@ -33,7 +34,7 @@
   },
   "id": "sienta_class",
   "powertrain_at": {
-    "creep_accel_m_s2": 0.6,
+    "creep_accel_m_s2": 0.85,
     "creep_speed_drive_m_s": 1.1,
     "creep_speed_reverse_m_s": 0.8,
     "engine_braking_decel_m_s2": 0.45,
@@ -55,10 +56,10 @@
     "ackermann_fraction": 1.0,
     "caster_trail_m": 0.045,
     "driver_torque_max_nm_road_wheel_equiv": 320.0,
-    "inertia_kg_m2_road_wheel_equiv": 60.0,
-    "damping_nm_s_per_rad": 480.0,
+    "inertia_kg_m2_road_wheel_equiv": 45.0,
+    "damping_nm_s_per_rad": 300.0,
     "friction_torque_nm": 18.0,
-    "aligning_stiffness_low_speed_nm_per_rad": 260.0,
+    "aligning_stiffness_low_speed_nm_per_rad": 140.0,
     "aligning_stiffness_high_speed_nm_per_rad": 2900.0
   },
   "units": "metres, degrees, seconds unless noted",

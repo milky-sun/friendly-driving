@@ -1,11 +1,23 @@
 extends Node3D
-## M1: car + driver's-seat view. Scene is built from code so it stays reviewable as text.
+## M1 car + driver's-seat view; M2 map (scripts/course_map.gd) with collision,
+## signals, signs, level crossing and slope physics. Scene built from code.
 ## World is 1:1 metres. Car origin = rear-axle centre at ground level.
 ## Car-local convention in data: x = right, forward = metres ahead of rear axle.
 ## Godot conversion: local Vector3(x, y, -forward).
 
 const VehicleModelScript := preload("res://scripts/vehicle_model.gd")
+const CourseMapScript := preload("res://scripts/course_map.gd")
+# Start pose: school vertical arterial, left lane heading north, level
+# crossing and signal 1 ahead. Rear-axle centre, heading 0 = north.
+const START_POS := Vector3(-81.75, 0.0, 62.0)
+const START_HEADING: float = 0.0
 
+var course_map: Node3D
+var contact_count: int = 0
+var contact_cooldown: float = 0.0
+var contact_message: String = ""
+var car_pitch: float = 0.0
+var overhead_height: float = 48.0
 var car_data: Dictionary
 var display_cfg: Dictionary
 var model: RefCounted
@@ -117,18 +129,21 @@ func _ready() -> void:
 	var dyn0: Dictionary = car_data["dynamics"]
 	# Surface types (mu from shared JSON; ranges/sources in docs/physics.md).
 	surfaces = [
-		{"name": "アスファルト・乾", "mu": float(dyn0["mu_dry_asphalt"]), "color": Color(0.32, 0.35, 0.38)},
-		{"name": "アスファルト・湿", "mu": float(dyn0["mu_wet_asphalt"]), "color": Color(0.18, 0.21, 0.26)},
-		{"name": "コンクリート・乾", "mu": float(dyn0["mu_concrete_dry"]), "color": Color(0.56, 0.56, 0.53)},
-		{"name": "コンクリート・湿", "mu": float(dyn0["mu_concrete_wet"]), "color": Color(0.38, 0.39, 0.38)},
-		{"name": "土・乾", "mu": float(dyn0["mu_dirt_dry"]), "color": Color(0.46, 0.36, 0.24)},
-		{"name": "土・湿", "mu": float(dyn0["mu_dirt_wet"]), "color": Color(0.29, 0.22, 0.15)},
-		{"name": "砂利・乾", "mu": float(dyn0["mu_gravel_dry"]), "color": Color(0.44, 0.40, 0.34)},
-		{"name": "砂利・湿", "mu": float(dyn0["mu_gravel_wet"]), "color": Color(0.36, 0.33, 0.29)},
+		{"name": "アスファルト・乾", "mu": float(dyn0["mu_dry_asphalt"]), "color": Color(0.2, 0.22, 0.25)},
+		{"name": "アスファルト・湿", "mu": float(dyn0["mu_wet_asphalt"]), "color": Color(0.11, 0.13, 0.17)},
+		{"name": "コンクリート・乾", "mu": float(dyn0["mu_concrete_dry"]), "color": Color(0.42, 0.42, 0.4)},
+		{"name": "コンクリート・湿", "mu": float(dyn0["mu_concrete_wet"]), "color": Color(0.28, 0.29, 0.28)},
+		{"name": "土・乾", "mu": float(dyn0["mu_dirt_dry"]), "color": Color(0.36, 0.27, 0.17)},
+		{"name": "土・湿", "mu": float(dyn0["mu_dirt_wet"]), "color": Color(0.22, 0.16, 0.1)},
+		{"name": "砂利・乾", "mu": float(dyn0["mu_gravel_dry"]), "color": Color(0.34, 0.3, 0.25)},
+		{"name": "砂利・湿", "mu": float(dyn0["mu_gravel_wet"]), "color": Color(0.27, 0.24, 0.2)},
 	]
 
 	_build_environment()
-	_build_ground()
+	course_map = CourseMapScript.new()
+	add_child(course_map)
+	course_map.build()
+	ground_material = course_map.road_material
 	car_node = _build_car()
 	add_child(car_node)
 	_build_cameras()
@@ -136,6 +151,7 @@ func _ready() -> void:
 	_build_hud()
 	_build_mirrors()
 	_apply_surface(0)
+	_reset_to_start()
 	model.last_shift_message = ""
 	_apply_fov()
 	_update_car_transform()
@@ -207,11 +223,32 @@ func _ready() -> void:
 		for panel in hud_panels:
 			panel.visible = false
 		message_label.visible = false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--pose="):  # QA: x,z,heading_deg
+			var parts: PackedStringArray = arg.trim_prefix("--pose=").split(",")
+			if parts.size() == 3:
+				model.position = Vector3(float(parts[0]), 0.0, float(parts[1]))
+				model.heading = deg_to_rad(float(parts[2]))
+				model.gear_index = 3
+		if arg.begins_with("--overhead-height="):
+			overhead_height = float(arg.trim_prefix("--overhead-height="))
+		if arg.begins_with("--signal-time="):
+			course_map.map_time = float(arg.trim_prefix("--signal-time="))
+			course_map.update_map(0.0)
 	if "--drive-test" in OS.get_cmdline_user_args():
 		drive_test = true
+		for arg in OS.get_cmdline_user_args():
+			if arg.begins_with("--drive-wp="):
+				drive_wp_index = int(arg.trim_prefix("--drive-wp="))
+				var wp0: Vector2 = drive_route[drive_wp_index]["p"]
+				var prev0: Vector2 = drive_route[maxi(drive_wp_index - 1, 0)]["p"]
+				model.position = Vector3(prev0.x, 0.0, prev0.y)
+				model.heading = atan2(-(wp0.x - prev0.x), -(wp0.y - prev0.y))
+				model.gear_index = 3
+				drive_phase = 1
 		DirAccess.make_dir_recursive_absolute(
 			ProjectSettings.globalize_path("res://screenshots/drive"))
-		print("DRIVE-TEST start: P, brake, shift to D, creep, accelerate, slalom, stop, reverse, P")
+		print("DRIVE-TEST start: route (signal/crank/town/narrow/parking), S-curve, slope, braking")
 	_layout_hud()
 
 # ---------------------------------------------------------------- materials / primitives
@@ -303,60 +340,11 @@ func _apply_surface(idx: int) -> void:
 	else:
 		model.last_shift_message = ""
 
-func _build_ground() -> void:
-	box(self, Vector3(0, -0.08, 0), Vector3(400, 0.1, 400), mat(Color(0.3, 0.42, 0.28)))
-	ground_material = mat(Color(0.32, 0.35, 0.38))
-	var ground_mat := ground_material
-	box(self, Vector3(0, -0.05, 0), Vector3(120, 0.1, 160), ground_mat)
-	# 5 m grid lines for scale reference.
-	var line_mat := mat(Color(0.45, 0.47, 0.49))
-	for i in range(-20, 21):
-		var p: float = float(i) * 5.0
-		box(self, Vector3(p, 0.005, 0), Vector3(0.06, 0.01, 200), line_mat)
-		box(self, Vector3(0, 0.005, p), Vector3(200, 0.01, 0.06), line_mat)
-	# Parking bays 2.5 x 5.0 m along the right side (x = +8), openings facing -x.
-	var white := unshaded(Color(0.95, 0.95, 0.95))
-	for b in range(6):
-		var z0: float = -15.0 + float(b) * 2.5
-		box(self, Vector3(10.5, 0.01, z0), Vector3(5.0, 0.012, 0.12), white)
-		box(self, Vector3(13.0, 0.01, z0 + 1.25), Vector3(0.12, 0.012, 2.5), white)
-	box(self, Vector3(10.5, 0.01, 0.0), Vector3(5.0, 0.012, 0.12), white)
-	# Centre line of a straight ahead (car starts facing -Z).
-	for i in range(14):
-		box(self, Vector3(0, 0.01, -8.0 - float(i) * 6.0), Vector3(0.15, 0.012, 3.0), white)
-	# Cones: a 2.2 m width gate ahead, plus a slalom. Visual only in M1 (collision is M2).
-	_make_cone(Vector3(-1.1, 0, -18))
-	_make_cone(Vector3(1.1, 0, -18))
-	for i in range(5):
-		_make_cone(Vector3(0, 0, -28.0 - float(i) * 8.0))
-	_make_cone(Vector3(-3.5, 0, -6))
-	_make_cone(Vector3(3.5, 0, 6))
-	# Scale-reference buildings / blocks.
-	var wall := mat(Color(0.55, 0.48, 0.4))
-	var wall2 := mat(Color(0.42, 0.5, 0.58))
-	var roof_mat := mat(Color(0.25, 0.26, 0.28))
-	var win_mat := mat(Color(0.16, 0.22, 0.3), 0.3)
-	for spec in [[-18.0, 8.0, -25.0, 14.0, 10.0], [27.0, 12.0, -58.0, 16.0, 12.0],
-			[-22.0, 6.0, 15.0, 12.0, 10.0], [18.0, 5.0, 18.0, 10.0, 8.0]]:
-		var bx: float = spec[0]
-		var bh: float = spec[1]
-		var bz: float = spec[2]
-		var bw: float = spec[3]
-		var bd: float = spec[4]
-		box(self, Vector3(bx, bh * 0.5, bz), Vector3(bw, bh, bd), wall if bx < 0.0 else wall2)
-		box(self, Vector3(bx, bh + 0.15, bz), Vector3(bw + 0.4, 0.3, bd + 0.4), roof_mat)
-		# Window bands so the boxes read as buildings, not blank slabs.
-		var floors: int = int(bh / 3.0)
-		for f in range(floors):
-			var wy: float = 1.8 + float(f) * 3.0
-			box(self, Vector3(bx, wy, bz + bd * 0.5 + 0.03), Vector3(bw * 0.82, 1.1, 0.06), win_mat)
-			box(self, Vector3(bx, wy, bz - bd * 0.5 - 0.03), Vector3(bw * 0.82, 1.1, 0.06), win_mat)
-
-func _make_cone(pos: Vector3) -> void:
-	var orange := mat(Color(0.95, 0.4, 0.08))
-	cylinder(self, pos + Vector3(0, 0.35, 0), 0.18, 0.7, orange, Vector3.ZERO, 0.03)
-	cylinder(self, pos + Vector3(0, 0.38, 0), 0.115, 0.14, unshaded(Color.WHITE), Vector3.ZERO, 0.09)
-	box(self, pos + Vector3(0, 0.02, 0), Vector3(0.38, 0.04, 0.38), orange)
+func _reset_to_start() -> void:
+	model.reset()
+	model.position = START_POS
+	model.heading = START_HEADING
+	car_pitch = 0.0
 
 # ---------------------------------------------------------------- car
 
@@ -777,12 +765,12 @@ func _build_cameras() -> void:
 	driver_camera = Camera3D.new()
 	driver_camera.keep_aspect = Camera3D.KEEP_HEIGHT
 	driver_camera.near = 0.03
-	driver_camera.far = 300.0
+	driver_camera.far = 500.0
 	add_child(driver_camera)
 	driver_camera.current = true
 	overhead_camera = Camera3D.new()
 	overhead_camera.fov = 50.0
-	overhead_camera.far = 300.0
+	overhead_camera.far = 500.0
 	add_child(overhead_camera)
 
 func calibrated_vfov() -> float:
@@ -878,7 +866,7 @@ func _update_assists() -> void:
 		var basis_y := Basis(Vector3.UP, heading)
 		var pts: Array[Vector3] = [pos, pos + basis_y * corners[0], pos + basis_y * corners[1]]
 		for t in range(3):
-			tracks[t].append(pts[t] + Vector3(0, 0.03, 0))
+			tracks[t].append(pts[t] + Vector3(0, course_map.elevation_at(Vector2(pts[t].x, pts[t].z)) + 0.05, 0))
 		var yaw_rate: float = speed / model.wheelbase * tan(model.steering_angle)
 		var mid: float = heading + yaw_rate * dt * 0.5
 		pos += Vector3(-sin(mid), 0, -cos(mid)) * speed * dt
@@ -1158,7 +1146,7 @@ func _input(event: InputEvent) -> void:
 				auto_return_on = not auto_return_on
 				model.last_shift_message = "視線の自動復帰: %s" % ("ON" if auto_return_on else "OFF")
 			KEY_T:
-				model.reset()
+				_reset_to_start()
 				head_yaw = 0.0
 				head_pitch = deg_to_rad(-11.0)
 			KEY_V:
@@ -1225,15 +1213,18 @@ func _process(delta: float) -> void:
 		steer -= 1.0
 	model.parking_brake = Input.is_key_pressed(KEY_SPACE)
 	if drive_test:
-		# Fixed 60 Hz simulation, 4 substeps per rendered frame so llvmpipe's low
-		# frame rate does not stretch wall-clock time. Inputs come from the
+		# Fixed 60 Hz simulation, 16 substeps per rendered frame so llvmpipe's
+		# low frame rate does not stretch wall-clock time. Inputs come from the
 		# scripted driver below, through the same model.step() a player uses.
 		for i in range(16):
 			var inp: Dictionary = _drive_inputs(1.0 / 60.0)
-			model.parking_brake = false
-			model.step(1.0 / 60.0, inp["throttle"], inp["brake"], inp["steer"])
+			model.parking_brake = bool(inp.get("parking", false))
+			_step_model(1.0 / 60.0, inp["throttle"], inp["brake"], inp["steer"])
+		course_map.update_map(16.0 / 60.0)
 	else:
-		model.step(delta, throttle, brake, steer)
+		_step_model(delta, throttle, brake, steer)
+		course_map.update_map(delta)
+	contact_cooldown = maxf(contact_cooldown - delta, 0.0)
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
 	blink_time += delta
@@ -1282,9 +1273,40 @@ func _process(delta: float) -> void:
 		print("camera pos ", driver_camera.global_position, " wheel pos ", steering_wheel_node.global_position)
 		get_tree().quit(0)
 
+func _step_model(dt: float, throttle: float, brake: float, steer: float) -> void:
+	model.slope_grade = course_map.grade_along(model.position, model.heading)
+	model.step(dt, throttle, brake, steer)
+	_resolve_collision()
+
+func _resolve_collision() -> void:
+	var d: Dictionary = car_data["dimensions_m"]
+	var front_m: float = float(d["wheelbase_m"]) + float(d["front_overhang_m"])
+	var hit: Dictionary = course_map.collide(model.position, model.heading,
+		float(d["width_m"]) * 0.5, front_m, float(d["rear_overhang_m"]))
+	if hit["hit"]:
+		var push: Vector2 = hit["push"]
+		model.position += Vector3(push.x, 0.0, push.y)
+		if float(hit["penetration"]) < 0.02:
+			return  # grazing scrape (<2 cm): push out only, no contact count
+		# Contact: kill most speed (training feedback, no damage model).
+		if absf(model.speed) > 0.4:
+			model.speed *= 0.25
+		else:
+			model.speed = 0.0
+		if contact_cooldown <= 0.0:
+			contact_count += 1
+			contact_message = "接触！（%s）%d回目" % [hit["name"], contact_count]
+			contact_cooldown = 1.0
+			print("CONTACT ", hit["name"], " obstacle=", hit["centre"], " at ", model.position, " heading=", rad_to_deg(model.heading), " pen=", hit["penetration"], " push=", hit["push"], " count=", contact_count)
+
 func _update_car_transform() -> void:
+	var ground_y: float = course_map.elevation_at(Vector2(model.position.x, model.position.z))
+	model.position.y = ground_y
 	car_node.position = model.position
-	car_node.rotation.y = model.heading
+	# Body pitch follows the slope (smoothed over grade breaks).
+	var target_pitch: float = atan(model.slope_grade)
+	car_pitch = lerpf(car_pitch, target_pitch, 0.12)
+	car_node.rotation = Vector3(car_pitch, model.heading, 0.0)
 	var ack: Array = model.ackermann_angles()  # [left, right]
 	for i in range(front_wheel_pivots.size()):
 		front_wheel_pivots[i].rotation.y = ack[i]
@@ -1317,7 +1339,7 @@ func _update_camera() -> void:
 	if overhead_view:
 		var centre: Vector3 = car_node.global_transform * local_pos(0, 0, 1.45)
 		overhead_camera.global_transform = Transform3D(
-			Basis.looking_at(Vector3.DOWN, Vector3(0, 0, -1)), centre + Vector3(0, 26, 0))
+			Basis.looking_at(Vector3.DOWN, Vector3(0, 0, -1)), centre + Vector3(0, overhead_height, 0))
 
 func _update_lamps() -> void:
 	var blink_on: bool = fmod(blink_time, 0.9) < 0.5
@@ -1366,15 +1388,18 @@ func _update_hud() -> void:
 		"ON" if assist_corners else "off",
 		"ON" if assist_path else "off",
 		"ON" if overhead_view else "off"]
+	var offroad: float = course_map.offroad_distance(Vector2(model.position.x, model.position.z))
 	hud_label.text = "ハンドル %.0f° 舵角 %.1f°
 アクセル %.0f%% ブレーキ %.0f%%
 視野 %s 垂直%.1f° 水平%.1f°［G］
-補助 %s" % [
+補助 %s
+場所 %s 接触 %d回%s" % [
 		model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
 		model.throttle_pedal * 100.0, model.brake_pedal * 100.0,
 		FOV_MODE_NAMES[fov_mode], driver_camera.fov, horizontal_fov(driver_camera.fov),
-		assists]
-	message_label.text = model.last_shift_message
+		assists, course_map.location_name(Vector2(model.position.x, model.position.z)),
+		contact_count, "（コース外！）" if offroad > 1.0 else ""]
+	message_label.text = contact_message if contact_cooldown > 0.0 else model.last_shift_message
 	if show_calib:
 		var size: Vector2 = get_viewport().get_visible_rect().size
 		var aspect: float = size.x / maxf(size.y, 1.0)
@@ -1403,133 +1428,222 @@ func _drive_shot(name: String) -> void:
 
 var pending_drive_shot: String = ""
 
+# Route waypoints: {p, v (km/h), stop (s), shot}. Left-lane centres (Japan).
+var drive_route: Array = [
+	{"p": Vector2(-81.75, 30), "v": 20.0, "shot": "01-crossing-signal"},
+	{"p": Vector2(-81.75, -55), "v": 25.0},
+	{"p": Vector2(-86, -66), "v": 12.0},
+	{"p": Vector2(-104, -68), "v": 18.0},
+	{"p": Vector2(-104, -72), "v": 8.0, "shot": "02-crank-entry"},
+	{"p": Vector2(-105.1, -68), "v": 6.0},
+	{"p": Vector2(-107.5, -65), "v": 6.0},
+	{"p": Vector2(-111, -63.5), "v": 6.0},
+	{"p": Vector2(-111.5, -60), "v": 6.0},
+	{"p": Vector2(-111.8, -56), "v": 5.0},
+	{"p": Vector2(-112.5, -53.4), "v": 3.5},
+	{"p": Vector2(-111.5, -51), "v": 3.5, "lock": 1.0},
+	{"p": Vector2(-109, -50), "v": 3.5, "lock": 1.0},
+	{"p": Vector2(-105, -49.6), "v": 6.0, "shot": "03-crank"},
+	{"p": Vector2(-103.4, -50), "v": 5.0},
+	{"p": Vector2(-101, -49), "v": 5.0, "lock": -1.0},
+	{"p": Vector2(-100, -46.6), "v": 5.0, "lock": -1.0},
+	{"p": Vector2(-100, -42), "v": 7.0},
+	{"p": Vector2(-100, -12), "v": 12.0},
+	{"p": Vector2(-98.5, -5), "v": 9.0},
+	{"p": Vector2(-94, -1.75), "v": 9.0},
+	{"p": Vector2(-85, -1.75), "v": 12.0},
+	{"p": Vector2(-60, -1.75), "v": 25.0},
+	{"p": Vector2(0, -1.75), "v": 25.0},
+	{"p": Vector2(4, -1.75), "v": 9.0},
+	{"p": Vector2(7.5, -4), "v": 8.0},
+	{"p": Vector2(9, -9), "v": 8.0, "shot": "04-narrow-road"},
+	{"p": Vector2(9, -20), "v": 10.0},
+	{"p": Vector2(9, -40), "v": 10.0},
+	{"p": Vector2(9, -45.5), "v": 6.0, "stop": 2.0, "shot": "05-stop-sign"},
+	{"p": Vector2(14, -51.5), "v": 10.0},
+	{"p": Vector2(58, -51.5), "v": 22.0},
+	{"p": Vector2(68, -48), "v": 10.0},
+	{"p": Vector2(71.5, -16), "v": 20.0, "shot": "06-signal2"},
+	{"p": Vector2(72.5, -6), "v": 10.0},
+	{"p": Vector2(75, -2.5), "v": 9.0},
+	{"p": Vector2(80, -1.75), "v": 10.0},
+	{"p": Vector2(86, -1.75), "v": 8.0},
+	{"p": Vector2(89.5, -1), "v": 6.0, "lock": -1.0},
+	{"p": Vector2(91.5, 5), "v": 6.0, "lock": -1.0},
+	{"p": Vector2(91.5, 12), "v": 7.0, "shot": "07-parking-entry"},
+	{"p": Vector2(92, 17), "v": 6.0},
+	{"p": Vector2(93.5, 19.5), "v": 5.0},
+	{"p": Vector2(94.4, 20.25), "v": 4.0, "stop": 1.5, "stop_r": 0.7, "shot": "08-parked"},
+]
+var drive_wp_index: int = 0
+var drive_stop_timer: float = 0.0
+var drive_flags: Dictionary = {}
+var drive_slope_stage: int = 0
+var drive_slope_x0: float = 0.0
+
+func _follow_waypoints(waypoints: Array, dt: float) -> Dictionary:
+	# Digital-input waypoint follower: same throttle/brake/steer a player gives.
+	if drive_wp_index >= waypoints.size():
+		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0, "done": true}
+	var wp: Dictionary = waypoints[drive_wp_index]
+	var target: Vector2 = wp["p"]
+	var pos2 := Vector2(model.position.x, model.position.z)
+	var to_wp: Vector2 = target - pos2
+	var dist: float = to_wp.length()
+	if wp.has("shot"):
+		_drive_shot(wp["shot"])
+	var stop_s: float = float(wp.get("stop", 0.0))
+	if stop_s > 0.0 and dist < float(wp.get("stop_r", 1.6)):
+		# Arrived at a stop point: hold brake, count, then move on.
+		if absf(model.speed) < 0.05:
+			drive_stop_timer += dt
+			if drive_stop_timer >= stop_s:
+				drive_flags["stopped_" + str(drive_wp_index)] = true
+				drive_wp_index += 1
+				drive_stop_timer = 0.0
+		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0, "done": false}
+	var fwd2 := Vector2(-sin(model.heading), -cos(model.heading))
+	var passed: bool = to_wp.dot(fwd2) < 0.0 and dist < 7.0
+	var advance_r: float = 0.9 if wp.has("tight") else maxf(1.8, absf(model.speed) * 0.55)
+	if (dist < advance_r or (passed and not wp.has("tight"))) and stop_s <= 0.0:
+		drive_wp_index += 1
+		return _follow_waypoints(waypoints, dt)
+	var desired: float = atan2(-to_wp.x, -to_wp.y)
+	var err: float = wrapf(desired - model.heading, -PI, PI)
+	var target_speed: float = float(wp["v"]) / 3.6
+	# Pure-pursuit desired road-wheel angle, then torque feedback to reach it.
+	# (Open-loop torque from heading error overshoots badly at parking speed,
+	# where aligning stiffness is low and the wheel spins to lock.)
+	var delta_des: float = clampf(atan2(2.0 * model.wheelbase * sin(err), clampf(dist, 1.8, 7.0)),
+		-0.5, 0.5)
+	var steer: float = clampf((delta_des - model.steering_angle) * 4.0
+		- model.steering_velocity * 0.25, -1.0, 1.0)
+	if wp.has("lock"):
+		# Crank bends need full lock held, like a real driver, but only
+		# once close to the bend point (early lock swings the nose out).
+		steer = float(wp["lock"])
+	if absf(err) > 0.45:
+		target_speed = minf(target_speed, 2.2)
+	if stop_s > 0.0:
+		target_speed = minf(target_speed, maxf(dist * 0.45, 0.55))
+	var throttle: float = 0.0
+	var brake: float = 0.0
+	if model.speed < target_speed - 0.18:
+		throttle = 1.0
+	elif model.speed > target_speed + 0.45:
+		brake = 1.0
+	return {"throttle": throttle, "brake": brake, "steer": steer, "done": false}
+
+func _drive_setup_pose(pos: Vector3, heading_deg: float) -> void:
+	# Test setup only: place the car, then drive with real inputs from there.
+	model.reset()
+	model.position = pos
+	model.heading = deg_to_rad(heading_deg)
+	head_yaw = 0.0
+	drive_shifts_done = 0
+	drive_phase_time = 0.0
+
+func _drive_shift_to_d(brake_held: bool) -> bool:
+	# Returns true once in D (shifts P->R->N->D with brake, like a player).
+	if model.gear() == "D":
+		return true
+	if brake_held and drive_phase_time > 0.3 + float(drive_shifts_done) * 0.25:
+		model.request_shift(1)
+		drive_shifts_done += 1
+	return false
+
 func _drive_inputs(dt: float) -> Dictionary:
 	if drive_finished:
 		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
 	drive_time += dt
 	drive_phase_time += dt
 	drive_max_speed_kmh = maxf(drive_max_speed_kmh, model.speed * 3.6)
-	drive_min_z = minf(drive_min_z, model.position.z)
 	drive_telemetry_acc += dt
-	if drive_telemetry_acc >= 1.0:
+	if drive_telemetry_acc >= 2.0:
 		drive_telemetry_acc = 0.0
-		print("DRIVE t=%.0fs phase=%d gear=%s speed=%.1fkm/h steer=%.1fdeg pos=(%.1f,%.1f) heading=%.1fdeg" % [
+		print("DRIVE t=%.0fs phase=%d gear=%s speed=%.1fkm/h pos=(%.1f,%.1f) heading=%.0fdeg steer=%.0fdeg loc=%s contacts=%d" % [
 			drive_time, drive_phase, model.gear(), model.speed * 3.6,
-			rad_to_deg(model.steering_angle), model.position.x, model.position.z,
-			rad_to_deg(model.heading)])
-	var throttle: float = 0.0
-	var brake: float = 0.0
-	var steer: float = 0.0
+			model.position.x, model.position.z, rad_to_deg(model.heading), rad_to_deg(model.steering_angle),
+			course_map.location_name(Vector2(model.position.x, model.position.z)), contact_count])
+	var out: Dictionary = {"throttle": 0.0, "brake": 0.0, "steer": 0.0, "parking": false}
 	match drive_phase:
-		0:  # Brake held, shift P->R->N->D with F requests (same as player).
-			brake = 1.0
-			if drive_phase_time > 0.5 + float(drive_shifts_done) * 0.25 and drive_shifts_done < 3:
-				model.request_shift(1)
-				drive_shifts_done += 1
-			if drive_shifts_done >= 3 and drive_phase_time > 1.4:
+		0:  # Shift to D at the start pose.
+			out["brake"] = 1.0
+			if _drive_shift_to_d(true) and drive_phase_time > 1.2:
+				drive_wp_index = 0
 				_next_drive_phase()
-		1:  # Release brake: creep only, no throttle.
-			if drive_phase_time > 1.0:
-				_drive_shot("01-creep")
-			if drive_phase_time > 2.5:
+		1:  # Main route: crossing/signal1, crank, town, narrow, stop, signal2, parking.
+			var r: Dictionary = _follow_waypoints(drive_route, dt)
+			out.merge(r, true)
+			if r["done"]:
+				drive_flags["route_done"] = true
+				drive_flags["parked_pos"] = model.position
+				_drive_setup_pose(Vector3(-127, 0, 44), -90.0)  # S-curve entry, heading east
+				drive_wp_index = 0
 				_next_drive_phase()
-		2:  # Drive: waypoint steering + speed control, digital inputs only.
-			var waypoints: Array[Vector2] = [Vector2(0, -18), Vector2(1.9, -33),
-				Vector2(-1.9, -45), Vector2(0, -56)]
-			var wp: Vector2 = waypoints[mini(drive_waypoint, waypoints.size() - 1)]
-			var to_wp: Vector2 = wp - Vector2(model.position.x, model.position.z)
-			if to_wp.length() < 3.0 and drive_waypoint < waypoints.size() - 1:
-				drive_waypoint += 1
-				wp = waypoints[drive_waypoint]
-				to_wp = wp - Vector2(model.position.x, model.position.z)
-			# Desired heading: forward is -Z at heading 0; heading + = left.
-			var desired: float = atan2(-to_wp.x, -to_wp.y)
-			var err: float = wrapf(desired - model.heading, -PI, PI)
-			steer = clampf(err * 1.6, -1.0, 1.0)
-			var target_speed: float = (20.0 if model.position.z > -24.0 else 13.0) / 3.6
-			if model.position.z < -48.0:
-				target_speed = maxf(0.0, (model.position.z + 56.0) * 0.45)
-			if model.speed < target_speed - 0.15:
-				throttle = 1.0
-			elif model.speed > target_speed + 0.4:
-				brake = 1.0
-			if model.speed * 3.6 > 17.0:
-				_drive_shot("02-at-speed")
-			if absf(rad_to_deg(model.steering_angle)) > 5.0 and model.position.z < -24.0:
-				_drive_shot("03-turning")
-			if model.position.z <= -55.5 or (model.position.z < -50.0 and absf(model.speed) < 0.05 and drive_phase_time > 20.0):
-				brake = 1.0
-				throttle = 0.0
-				if absf(model.speed) < 0.03:
-					drive_stop_z = model.position.z
+			if drive_phase_time > 240.0:
+				print("DRIVE route timeout at waypoint ", drive_wp_index)
+				_finish_drive_test()
+		2:  # S-curve through to the arterial.
+			if model.gear() != "D":
+				out["brake"] = 1.0
+				_drive_shift_to_d(true)
+			else:
+				var s_wps: Array = []
+				var s_pts: Array = course_map._s_curve_points()
+				for i in range(s_pts.size() - 1):
+					for k in range(3):
+						var sp: Vector2 = (s_pts[i] as Vector2).lerp(s_pts[i + 1], float(k) / 3.0)
+						# Offset toward the arc centre: rear axle on the centreline
+						# swings the nose into the outer kerb.
+						var centre: Vector2 = Vector2(-112, 36.5) if sp.x < -104.5 else Vector2(-97, 36.5)
+						if sp.distance_to(centre) > 5.0 and sp.distance_to(centre) < 9.0:
+							sp += (centre - sp).normalized() * 0.35
+						s_wps.append({"p": sp, "v": 4.0})
+				s_wps[s_wps.size() - 1] = {"p": Vector2(-82, 29), "v": 7.0,
+					"stop": 1.0, "shot": "09-s-curve-exit"}
+				s_wps[10]["shot"] = "09-s-curve"
+				var r2: Dictionary = _follow_waypoints(s_wps, dt)
+				out.merge(r2, true)
+				if r2["done"]:
+					drive_flags["s_done"] = true
+					# Slope: on the steep 11% segment heading west (uphill).
+					_drive_setup_pose(Vector3(-88, 0, 70), 90.0)
+					drive_slope_stage = 0
 					_next_drive_phase()
-			if drive_phase_time > 45.0:
-				brake = 1.0
-				if absf(model.speed) < 0.03:
-					drive_stop_z = model.position.z
-					_next_drive_phase()
-		3:  # Brake held, shift D->N->R.
-			brake = 1.0
-			if drive_phase_time > 0.5 + float(drive_shifts_done) * 0.25 and drive_shifts_done < 2:
-				model.request_shift(-1)
-				drive_shifts_done += 1
-			if drive_shifts_done >= 2 and drive_phase_time > 1.4:
-				drive_reverse_start_z = model.position.z
-				head_yaw = deg_to_rad(-100.0)  # look back over right shoulder
-				_next_drive_phase()
-		4:  # Reverse ~6 m with slight steering, head turned back.
-			steer = 1.0 if drive_phase_time < 1.2 else 0.0
-			if model.speed > -1.2:
-				throttle = 1.0
-			if drive_phase_time > 1.5:
-				_drive_shot("04-reversing")
-			if model.position.z - drive_reverse_start_z > 5.5:
-				brake = 1.0
-				throttle = 0.0
-				if absf(model.speed) < 0.03:
-					head_yaw = 0.0
-					_next_drive_phase()
-			if drive_phase_time > 20.0:
-				brake = 1.0
-				if absf(model.speed) < 0.03:
-					head_yaw = 0.0
-					_next_drive_phase()
-		5:  # Brake held, shift R->P, then set up braking measurement.
-			brake = 1.0
-			if drive_phase_time > 0.5 and drive_shifts_done < 1:
-				model.request_shift(-1)
-				drive_shifts_done += 1
-			if drive_phase_time > 1.2:
-				_drive_shot("05-stopped")
-			if drive_phase_time > 2.0 and pending_drive_shot == "":
-				model.reset()
-				head_yaw = 0.0
+			if drive_phase_time > 90.0:
+				print("DRIVE S-curve timeout")
+				_finish_drive_test()
+		3:  # Slope: hold, N rollback, D creep rollback, parking hold, hill climb.
+			out.merge(_drive_slope(dt), true)
+			if drive_flags.get("slope_done", false):
+				_drive_setup_pose(Vector3(-126, 0, -68), -90.0)  # north loop, heading east
 				model.surface_mu = float(car_data["dynamics"]["mu_dry_asphalt"])
 				brake_stage = 0
 				_next_drive_phase()
-		6, 7:  # Full-brake stop from 40 km/h: phase 6 dry, phase 7 wet.
-			if brake_stage == 0:  # shift P->R->N->D with brake held
-				brake = 1.0
-				if drive_phase_time > 0.3 + float(drive_shifts_done) * 0.2 and drive_shifts_done < 3:
-					model.request_shift(1)
-					drive_shifts_done += 1
-				if drive_shifts_done >= 3 and drive_phase_time > 1.2:
+			if drive_phase_time > 90.0:
+				print("DRIVE slope timeout stage ", drive_slope_stage)
+				_finish_drive_test()
+		4, 5:  # Full-brake stop from 40 km/h: phase 4 dry, phase 5 wet.
+			if brake_stage == 0:
+				out["brake"] = 1.0
+				if _drive_shift_to_d(true) and drive_phase_time > 1.2:
 					brake_stage = 1
-			elif brake_stage == 1:  # accelerate to 40 km/h
-				throttle = 1.0
+			elif brake_stage == 1:
+				out["throttle"] = 1.0
 				if model.speed * 3.6 >= 40.0:
-					brake_start_z = model.position.z
+					brake_start_z = model.position.x
 					brake_stage = 2
-					print("BRAKE-TEST %s: braking from %.1f km/h at z=%.1f" % [
-						"dry" if drive_phase == 6 else "wet", model.speed * 3.6, brake_start_z])
-			else:  # full brake to stop, measure distance
-				brake = 1.0
+					print("BRAKE-TEST %s: braking from %.1f km/h at x=%.1f" % [
+						"dry" if drive_phase == 4 else "wet", model.speed * 3.6, brake_start_z])
+			else:
+				out["brake"] = 1.0
 				if absf(model.speed) < 0.03 and drive_phase_time > 2.0:
-					var dist: float = brake_start_z - model.position.z
-					if drive_phase == 6:
+					var dist: float = model.position.x - brake_start_z
+					if drive_phase == 4:
 						dry_brake_dist = dist
 						print("BRAKE-TEST dry stopping distance from 40 km/h: %.2f m" % dist)
-						model.reset()
+						_drive_setup_pose(Vector3(-126, 0, -68), -90.0)
 						model.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt"])
 						brake_stage = 0
 						_next_drive_phase()
@@ -1537,10 +1651,67 @@ func _drive_inputs(dt: float) -> Dictionary:
 						wet_brake_dist = dist
 						print("BRAKE-TEST wet stopping distance from 40 km/h: %.2f m" % dist)
 						_finish_drive_test()
-			if drive_phase_time > 40.0:
+			if drive_phase_time > 60.0:
 				print("BRAKE-TEST timeout phase ", drive_phase)
 				_finish_drive_test()
-	return {"throttle": throttle, "brake": brake, "steer": steer}
+	return out
+
+func _drive_slope(dt: float) -> Dictionary:
+	var out: Dictionary = {"throttle": 0.0, "brake": 0.0, "steer": 0.0, "parking": false}
+	match drive_slope_stage:
+		0:  # Shift to D, brake held on the steep slope.
+			out["brake"] = 1.0
+			if _drive_shift_to_d(true) and drive_phase_time > 1.2:
+				_drive_shot("10-slope")
+				drive_slope_x0 = model.position.x
+				drive_slope_stage = 1
+				drive_phase_time = 0.0
+		1:  # Brake hold check (1.5 s): must not move.
+			out["brake"] = 1.0
+			if drive_phase_time > 1.5:
+				drive_flags["slope_brake_hold"] = absf(model.position.x - drive_slope_x0) < 0.05
+				model.request_shift(-1)  # D -> N (brake held)
+				drive_slope_stage = 2
+				drive_phase_time = 0.0
+				drive_slope_x0 = model.position.x
+		2:  # N, no brake: must roll back east (downhill) within 2.5 s.
+			if drive_phase_time > 2.5:
+				drive_flags["slope_n_rollback_m"] = model.position.x - drive_slope_x0
+				drive_slope_stage = 3
+				drive_phase_time = 0.0
+		3:  # Brake to stop, shift N -> D.
+			out["brake"] = 1.0
+			if absf(model.speed) < 0.05 and drive_phase_time > 0.4:
+				model.request_shift(1)
+				drive_slope_x0 = model.position.x
+				drive_slope_stage = 4
+				drive_phase_time = 0.0
+		4:  # D creep only on 11%: creep torque < slope gravity, rolls back slowly.
+			if drive_phase_time > 2.5:
+				drive_flags["slope_creep_rollback_m"] = model.position.x - drive_slope_x0
+				drive_slope_stage = 5
+				drive_phase_time = 0.0
+		5:  # Parking brake hold: foot brake released, must not move.
+			out["brake"] = 1.0
+			out["parking"] = true
+			if drive_phase_time > 0.6:
+				out["brake"] = 0.0
+				if drive_phase_time < 0.7:
+					drive_slope_x0 = model.position.x
+			if drive_phase_time > 2.6:
+				drive_flags["slope_parking_hold"] = absf(model.position.x - drive_slope_x0) < 0.08
+				drive_slope_stage = 6
+				drive_phase_time = 0.0
+		6:  # Hill start: throttle, climb west to the summit flat.
+			out["throttle"] = 1.0
+			if model.position.x < -99.0:
+				drive_flags["slope_climbed"] = true
+				_drive_shot("11-slope-summit")
+				drive_flags["slope_done"] = true
+			if drive_phase_time > 25.0:
+				drive_flags["slope_climbed"] = false
+				drive_flags["slope_done"] = true
+	return out
 
 func _next_drive_phase() -> void:
 	print("DRIVE phase %d -> %d at t=%.1fs gear=%s pos=(%.1f,%.1f) speed=%.1fkm/h" % [
@@ -1556,19 +1727,25 @@ func _finish_drive_test() -> void:
 	if drive_finished:
 		return
 	drive_finished = true
-	var reverse_dist: float = model.position.z - drive_reverse_start_z
 	var finite: bool = is_finite(model.position.x) and is_finite(model.position.z) \
 		and is_finite(model.speed) and is_finite(model.heading)
+	var parked: Vector3 = drive_flags.get("parked_pos", Vector3(999, 0, 999))
 	var ok: bool = finite \
-		and drive_max_speed_kmh > 38.0 and drive_max_speed_kmh < 45.0 \
-		and drive_stop_z < -50.0 \
-		and reverse_dist > 4.0 \
-		and absf(model.speed) < 0.1 \
+		and drive_flags.get("route_done", false) \
+		and drive_flags.get("s_done", false) \
+		and absf(parked.x - 94.4) < 1.2 and absf(parked.z - 20.25) < 1.2 \
+		and drive_flags.get("slope_brake_hold", false) \
+		and float(drive_flags.get("slope_n_rollback_m", 0.0)) > 0.8 \
+		and float(drive_flags.get("slope_creep_rollback_m", 99.0)) > 0.05 \
+		and float(drive_flags.get("slope_creep_rollback_m", 99.0)) < float(drive_flags.get("slope_n_rollback_m", 0.0)) \
+		and drive_flags.get("slope_parking_hold", false) \
+		and drive_flags.get("slope_climbed", false) \
+		and contact_count == 0 \
 		and dry_brake_dist > 5.0 and dry_brake_dist < 12.0 \
 		and wet_brake_dist > dry_brake_dist * 1.35
-	print("DRIVE-TEST max_speed=%.1fkm/h stop_z=%.1f reverse_dist=%.1fm dry_brake=%.2fm wet_brake=%.2fm final_gear=%s finite=%s" % [
-		drive_max_speed_kmh, drive_stop_z, reverse_dist, dry_brake_dist, wet_brake_dist,
-		model.gear(), str(finite)])
+	print("DRIVE-TEST flags=", drive_flags)
+	print("DRIVE-TEST max_speed=%.1fkm/h contacts=%d dry_brake=%.2fm wet_brake=%.2fm finite=%s" % [
+		drive_max_speed_kmh, contact_count, dry_brake_dist, wet_brake_dist, str(finite)])
 	print("DRIVE-TEST ", "PASS" if ok else "FAIL")
 	drive_test = false
 	get_tree().quit(0 if ok else 1)
@@ -1684,5 +1861,84 @@ func _run_self_test() -> bool:
 			if mus[i] < mus[j] - 0.01 and dists[i] < dists[j] - 0.05:
 				ok = false
 				print("FAIL: lower-mu surface stopped shorter")
+	# ---- M2: map graph connectivity (every element reachable) ----
+	var reachable: int = course_map.reachable_node_count()
+	print("map graph: %d/%d nodes reachable" % [reachable, course_map.graph_nodes.size()])
+	if reachable != course_map.graph_nodes.size():
+		ok = false
+		print("FAIL: road graph not fully connected")
+	# Signal cycle: NS green -> yellow -> EW green, never both green.
+	var sig_ok: bool = course_map.signal_state("NS", 1.0, 0.0) == "green" \
+		and course_map.signal_state("NS", 13.0, 0.0) == "yellow" \
+		and course_map.signal_state("EW", 20.0, 0.0) == "green" \
+		and course_map.signal_state("NS", 20.0, 0.0) == "red"
+	for t in range(64):
+		if course_map.signal_state("NS", float(t) * 0.5, 0.0) == "green" \
+				and course_map.signal_state("EW", float(t) * 0.5, 0.0) == "green":
+			sig_ok = false
+	print("signal cycle ok: ", sig_ok)
+	if not sig_ok:
+		ok = false
+	# Slope elevation/grade: summit 1.54 m, gentle 7%, steep 11%.
+	var h_top: float = course_map.elevation_at(Vector2(-100, 70))
+	var g_gentle: float = course_map.gradient_at(Vector2(-113, 70)).x
+	var g_steep: float = course_map.gradient_at(Vector2(-91, 70)).x
+	print("slope: summit %.2f m, gentle %.1f%%, steep %.1f%%" % [h_top, g_gentle * 100.0, -g_steep * 100.0])
+	if absf(h_top - 1.54) > 0.01 or absf(g_gentle - 0.07) > 0.002 or absf(g_steep + 0.11) > 0.002:
+		ok = false
+		print("FAIL: slope profile")
+	# Slope physics: N rollback, parking hold, creep holds 7% not 11%.
+	for grade in [0.11, 0.07]:
+		var sm: RefCounted = VehicleModelScript.new(car_data)
+		sm.brake_pedal = 1.0
+		sm.request_shift(1)
+		sm.request_shift(1)
+		sm.request_shift(1)  # D
+		sm.slope_grade = grade
+		# D creep only, no throttle/brake, 3 s.
+		for i in range(180):
+			sm.step(1.0 / 60.0, 0.0, 0.0, 0.0)
+		print("creep on %.0f%% grade: speed %.2f m/s pos_z %.2f" % [grade * 100.0, sm.speed, sm.position.z])
+		if grade > 0.09 and sm.position.z < 0.05:
+			ok = false
+			print("FAIL: creep should roll back on 11%")
+		if grade < 0.09 and sm.position.z > 0.05:
+			ok = false
+			print("FAIL: creep should hold/climb on 7%")
+	var nm: RefCounted = VehicleModelScript.new(car_data)
+	nm.brake_pedal = 1.0
+	nm.request_shift(1)
+	nm.request_shift(1)  # N
+	nm.slope_grade = 0.11
+	for i in range(180):
+		nm.step(1.0 / 60.0, 0.0, 0.0, 0.0)
+	print("N rollback on 11%%: speed %.2f m/s, rolled %.2f m" % [nm.speed, nm.position.z])
+	if nm.position.z < 1.0:
+		ok = false
+		print("FAIL: N should roll back on slope")
+	var pm: RefCounted = VehicleModelScript.new(car_data)
+	pm.slope_grade = 0.11
+	pm.parking_brake = true
+	for i in range(180):
+		pm.step(1.0 / 60.0, 0.0, 0.0, 0.0)
+	if absf(pm.position.z) > 0.01 or absf(pm.speed) > 0.01:
+		ok = false
+		print("FAIL: parking brake should hold on 11%")
+	# Collision: car overlapping a town building must be pushed out; free
+	# space on the arterial must not collide.
+	var hit_b: Dictionary = course_map.collide(Vector3(40, 0, -25), 0.0, 0.85, 3.56, 0.7)
+	var hit_free: Dictionary = course_map.collide(Vector3(-81.75, 0, 30), 0.0, 0.85, 3.56, 0.7)
+	var hit_kerb: Dictionary = course_map.collide(Vector3(-113.5, 0, -54), 0.0, 0.85, 3.56, 0.7)
+	print("collision: building=%s free=%s crank-kerb=%s" % [hit_b["hit"], hit_free["hit"], hit_kerb["hit"]])
+	if not hit_b["hit"] or hit_free["hit"] or not hit_kerb["hit"]:
+		ok = false
+		print("FAIL: collision detection")
+	# Off-road: on arterial <= 0, in a building block > 5.
+	var off_on: float = course_map.offroad_distance(Vector2(-80, 30))
+	var off_off: float = course_map.offroad_distance(Vector2(40, -25))
+	print("offroad distance: on-road %.2f, off-road %.2f" % [off_on, off_off])
+	if off_on > 0.0 or off_off < 5.0:
+		ok = false
+		print("FAIL: offroad detection")
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok

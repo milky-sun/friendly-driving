@@ -28,6 +28,7 @@ var brake_pedal: float = 0.0
 var parking_brake: bool = false
 var last_shift_message: String = ""
 var surface_mu: float = 0.85
+var slope_grade: float = 0.0  # rise per metre along forward, + = uphill (set by map each step)
 var last_longitudinal_accel: float = 0.0
 var last_lateral_accel: float = 0.0
 var last_front_load_n: float = 0.0
@@ -101,7 +102,10 @@ func _steering_step(delta: float, steer_input: float) -> void:
 	var inertia: float = float(st["inertia_kg_m2_road_wheel_equiv"])
 	var damping: float = float(st["damping_nm_s_per_rad"])
 	var friction: float = float(st["friction_torque_nm"])
-	var speed_factor: float = absf(speed) / (absf(speed) + 3.0)
+	# Power steering: aligning stiffness must stay low at parking speed so the
+	# driver can actually reach full lock while creeping (with /3.0 the wheel
+	# saturated near 18 deg at 4 km/h and crank bends were impossible).
+	var speed_factor: float = absf(speed) / (absf(speed) + 8.0)
 	var mu_factor: float = surface_mu / float(data["dynamics"]["mu_dry_asphalt"])
 	var k_align: float = lerpf(float(st["aligning_stiffness_low_speed_nm_per_rad"]),
 		float(st["aligning_stiffness_high_speed_nm_per_rad"]) * mu_factor, speed_factor)
@@ -187,8 +191,21 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * pedal * mass, circle)
 		if absf(speed) > 0.001:
 			fx += -signf(speed) * brake_fx
-		else:
-			fx = 0.0
+		# At standstill the static-hold branch below cancels slope/creep;
+		# do not zero the whole force here or creep can never start.
+	# Slope gravity: a = -g*sin(atan(grade)) along forward. On the school
+	# slope (gentle 7% / steep 11%) this is 0.68 / 1.07 m/s2, so in N the car
+	# rolls back, D creep (torque cap ~0.85 m/s2) holds the gentle slope but
+	# not the steep one, and the parking brake holds both. Verified in
+	# verification/ (slope_gravity_accel) and the self-test.
+	var slope_fx: float = -mass * G * slope_grade / sqrt(1.0 + slope_grade * slope_grade)
+	var holding: bool = brake_pedal > 0.5 or parking_brake or gear() == "P"
+	if holding and absf(speed) < 0.05 and absf(slope_fx) < float(pt["max_brake_decel_m_s2"]) * mass:
+		# Static hold: brake/parking/P cancels slope (and creep) at standstill.
+		fx = 0.0
+		speed = 0.0
+	else:
+		fx += slope_fx
 	# Rolling resistance + aerodynamic drag (never reverse the car alone).
 	if absf(speed) > 0.01:
 		var rr: float = float(dyn["rolling_resistance_coeff"]) * weight
@@ -206,7 +223,7 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	else:
 		speed += (accel_x + lateral_velocity * yaw_rate) * delta
 	speed = clampf(speed, -float(pt["max_reverse_speed_m_s"]), float(pt["max_speed_m_s"]))
-	if absf(speed) < 0.005 and throttle_pedal < 0.01:
+	if absf(speed) < 0.005 and throttle_pedal < 0.01 and absf(slope_grade) < 0.01:
 		speed = 0.0
 	last_longitudinal_accel = accel_x
 
@@ -250,3 +267,4 @@ func reset() -> void:
 	last_shift_message = ""
 	last_longitudinal_accel = 0.0
 	last_lateral_accel = 0.0
+	slope_grade = 0.0
