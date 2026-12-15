@@ -30,6 +30,9 @@ var engine_force_frac: float = 0.0  # lagged engine force demand
 var parking_brake: bool = false
 var last_shift_message: String = ""
 var surface_mu: float = 0.85
+var surface_wet: bool = false  # wet surfaces lose more mu with speed
+var brake_temp_c: float = 80.0  # lumped brake temperature (fade model)
+var brake_assist_active: bool = false
 var slope_grade: float = 0.0  # rise per metre along forward, + = uphill (set by map each step)
 var last_longitudinal_accel: float = 0.0
 var last_lateral_accel: float = 0.0
@@ -141,26 +144,47 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	var b: float = cg_from_rear_axle()  # CG to rear axle
 	var h: float = float(dyn["cg_height_m"])
 
-	# Pedal travel: keyboard input is binary, a real foot is not. The pedal
-	# takes ~0.25 s to travel fully and pressure demand is pedal^1.8, so
-	# shallow travel (a tap) is gentle braking and only deep travel reaches
-	# emergency decel. Previously brake force was linear in a 4/s pedal ramp
-	# straight to the 7.5 m/s2 cap, so every S press was an emergency stop:
-	# 20 km/h stopped in 0.85 s and 10 km/h in 0.48 s, which felt like
-	# instant stopping rather than friction. Now decel is ~3.2 m/s2 at
-	# 0.2 s (JNCAP brake-apply setup: 4.0 m/s2 in 0.2 s) and full by ~0.4 s.
+	# Pedal travel, two regimes (research in docs/physics.md). A real foot:
+	# normal application ramps pedal force ~100-200 N/s (UN R13-H test
+	# procedure) and everyday stops use ~80-150 N for 0.2-0.4 g, so full
+	# travel takes ~0.5-0.7 s; an emergency stomp reaches ~500 N in
+	# 0.15-0.25 s (NCAP protocol) and brake assist (BAS, R13-H Annex 9:
+	# category B/C detect fast pedal application) then drives pressure to
+	# ABS cycling. A binary key cannot express pedal speed, so plain S is
+	# the normal progressive press and Shift+S (brake_input 2.0) is the
+	# stomp that triggers BAS. JNCAP's FCWS setup (4.0 m/s2 reached in
+	# 0.2 s, pedal rate capped 400 mm/s) sits between the two: a firm,
+	# deliberate press, faster than normal, slower than panic.
 	throttle_pedal = _pedal_step(throttle_pedal, clampf(throttle_input, 0.0, 1.0), delta,
 		float(pt["throttle_pedal_bite_point"]), float(pt["throttle_pedal_rate_initial_per_s"]),
 		float(pt["throttle_pedal_rate_deep_per_s"]), float(pt["throttle_release_rate_per_s"]))
-	brake_pedal = move_toward(brake_pedal, clampf(brake_input, 0.0, 1.0),
-		delta * (float(pt["brake_pedal_press_rate_per_s"]) if brake_input > brake_pedal
-		else float(pt["brake_pedal_release_rate_per_s"])))
-	# Hydraulic pressure / tire force build-up and engine torque response lag
-	# the pedal (first-order, tau 0.06 s brake / 0.15 s engine), which also
-	# limits deceleration jerk at onset instead of a step to full decel.
+	var panic: bool = brake_input > 1.5
+	if panic:
+		brake_assist_active = true
+	elif brake_input < 0.5:
+		brake_assist_active = false
+	if brake_input > 0.5:
+		# Two-stage travel: initial bite to 45% at 2.2/s, then deep travel
+		# at 1.4/s (full in ~0.6 s). Panic: 6/s (full in ~0.17 s).
+		brake_pedal = _pedal_step(brake_pedal, 1.0, delta,
+			float(pt["brake_pedal_bite_point"]),
+			float(pt["brake_pedal_rate_panic_per_s"]) if panic else float(pt["brake_pedal_rate_initial_per_s"]),
+			float(pt["brake_pedal_rate_panic_per_s"]) if panic else float(pt["brake_pedal_rate_deep_per_s"]),
+			float(pt["brake_pedal_release_rate_per_s"]))
+	else:
+		brake_pedal = move_toward(brake_pedal, 0.0,
+			delta * float(pt["brake_pedal_release_rate_per_s"]))
+	# Pressure demand = pedal^1.6 (booster jump-in/knee shape: shallow
+	# travel gentle, deep travel strong). BAS raises demand toward full
+	# once the stomp is detected, as R13-H requires (max achievable rate
+	# or full ABS cycling). Hydraulic/tire force lag tau 0.06 s limits jerk.
 	var brake_demand: float = pow(brake_pedal, float(pt["brake_pedal_curve_exponent"]))
-	brake_pressure += (brake_demand - brake_pressure) \
-		* (1.0 - exp(-delta / float(pt["brake_pressure_lag_tau_s"])))
+	if brake_assist_active and brake_pedal > 0.25:
+		brake_demand = maxf(brake_demand, float(pt["brake_assist_demand"]))
+	# BAS pressure still has to build in the hydraulics: longer effective
+	# lag in panic so decel reaches ~6 m/s2 around 0.3 s, not instantly.
+	var pressure_tau: float = float(pt["brake_pressure_lag_tau_s"]) * (2.0 if brake_assist_active else 1.0)
+	brake_pressure += (brake_demand - brake_pressure) * (1.0 - exp(-delta / pressure_tau))
 	engine_force_frac += (throttle_pedal - engine_force_frac) \
 		* (1.0 - exp(-delta / float(pt["engine_force_lag_tau_s"])))
 	_steering_step(delta, steer_input)
@@ -174,8 +198,15 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	last_front_load_n = fz_front
 	last_rear_load_n = fz_rear
 	var load_exp: float = float(dyn["tire_load_sensitivity_exponent"])
-	var mu_front: float = surface_mu * pow(fz_front / (weight * b / wheelbase), -load_exp)
-	var mu_rear: float = surface_mu * pow(fz_rear / (weight * a / wheelbase), -load_exp)
+	# Tire mu falls with speed: weakly on dry asphalt, more on wet (water
+	# film / drainage). Literature direction is consistent; magnitudes here
+	# are class estimates (docs/physics.md): at 60 km/h dry -1.3%, wet -5%;
+	# at 100 km/h dry -3%, wet -11% relative to the low-speed table value.
+	var mu_speed_factor: float = clampf(1.0 - (0.006 if surface_wet else 0.0015) \
+		* maxf(absf(speed) - 8.0, 0.0), 0.8, 1.0)
+	var mu_eff: float = surface_mu * mu_speed_factor
+	var mu_front: float = mu_eff * pow(fz_front / (weight * b / wheelbase), -load_exp)
+	var mu_rear: float = mu_eff * pow(fz_rear / (weight * a / wheelbase), -load_exp)
 
 	# Lateral tire forces (dynamic bicycle). Only meaningful rolling forward;
 	# reverse and parking use the kinematic blend below.
@@ -221,8 +252,14 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		# Only for moderate pedal; a deep/emergency press keeps full force.
 		if pedal < 0.85 and absf(speed) < 1.5:
 			pedal *= lerpf(0.35, 1.0, clampf(absf(speed) / 1.5, 0.0, 1.0))
-		var circle: float = sqrt(maxf(pow(surface_mu * weight, 2.0) - fy_total * fy_total, 0.0))
-		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * pedal * mass, circle)
+		var circle: float = sqrt(maxf(pow(mu_eff * weight, 2.0) - fy_total * fy_total, 0.0))
+		# Thermal fade: lumped temperature, effectiveness 1.0 up to 250 C
+		# falling to 0.75 at 450 C (pad fade range; estimates, physics.md).
+		# One 40 km/h stop adds ~35 C, so practice driving stays cold;
+		# repeated high-speed stops accumulate.
+		var fade: float = clampf(1.0 - 0.25 * clampf((brake_temp_c - 250.0) / 200.0, 0.0, 1.0), 0.75, 1.0)
+		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * fade * pedal * mass, circle)
+		brake_temp_c += brake_fx * absf(speed) * delta / float(pt["brake_thermal_capacity_j_per_k"])
 		if absf(speed) > 0.001:
 			fx += -signf(speed) * brake_fx
 		# At standstill the static-hold branch below cancels slope/creep;
@@ -240,13 +277,15 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		speed = 0.0
 	else:
 		fx += slope_fx
+	# Brake cooling toward ambient (slow; tau ~5 min).
+	brake_temp_c += (30.0 - brake_temp_c) * (1.0 - exp(-delta / 300.0))
 	# Rolling resistance + aerodynamic drag (never reverse the car alone).
 	if absf(speed) > 0.01:
 		var rr: float = float(dyn["rolling_resistance_coeff"]) * weight
 		var aero: float = 0.5 * float(dyn["air_density_kg_m3"]) * float(dyn["drag_area_m2"]) * speed * absf(speed)
 		fx += -signf(speed) * rr - aero
 	# Friction circle for the total longitudinal force as well.
-	var fx_limit: float = sqrt(maxf(pow(surface_mu * weight, 2.0) - fy_total * fy_total, 0.0))
+	var fx_limit: float = sqrt(maxf(pow(mu_eff * weight, 2.0) - fy_total * fy_total, 0.0))
 	fx = clampf(fx, -fx_limit, fx_limit)
 
 	var accel_x: float = fx / mass
@@ -304,3 +343,5 @@ func reset() -> void:
 	last_longitudinal_accel = 0.0
 	last_lateral_accel = 0.0
 	slope_grade = 0.0
+	brake_temp_c = 80.0
+	brake_assist_active = false

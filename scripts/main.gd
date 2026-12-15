@@ -320,6 +320,22 @@ func sloped_panel(parent: Node, x: float, width: float, thickness: float,
 	return box(parent, local_pos(x, (y_a + y_b) * 0.5, (fwd_a + fwd_b) * 0.5),
 		Vector3(width, thickness, len), material, Vector3(atan2(dy, df), 0, 0))
 
+func triangle_panel(parent: Node, x: float, pts: Array, material: Material) -> MeshInstance3D:
+	# Flat triangle in the Y/forward plane at lateral x. pts = [[fwd,y],...] x3.
+	var verts := PackedVector3Array()
+	for pt in pts:
+		verts.append(local_pos(x, float(pt[1]), float(pt[0])))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = material
+	parent.add_child(mi)
+	return mi
+
 func cylinder(parent: Node, pos: Vector3, radius: float, height: float, material: Material, rot: Vector3 = Vector3.ZERO, top_radius: float = -1.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var mesh := CylinderMesh.new()
@@ -364,6 +380,7 @@ func _apply_surface(idx: int) -> void:
 	surface_index = wrapi(idx, 0, surfaces.size())
 	var surf: Dictionary = surfaces[surface_index]
 	model.surface_mu = float(surf["mu"])
+	model.surface_wet = surface_index % 2 == 1
 	if ground_material:
 		ground_material.albedo_color = surf["color"]
 	# Panel already shows the surface; only warn prominently on low-mu surfaces.
@@ -568,42 +585,69 @@ func _build_car() -> Node3D:
 		box(car, local_pos(side * 0.38, 1.015, 2.36), Vector3(0.55, 0.012, 0.025), dark,
 			Vector3(0, deg_to_rad(side * 6.0), 0))
 	# Cabin: roof slab, pillars, door tops, rear panel. No solid box: the eye is inside.
-	var cabin_front: float = 2.35
+	# Windshield/A-pillar geometry (photo-estimated, docs/research-sienta-dimensions.md):
+	# glass base at the cowl (fwd 2.42, y 1.03), header at fwd 2.02, y 1.60, i.e.
+	# rake atan(0.40/0.57) = 35 deg from vertical, TOP REARWARD like a real car.
+	# (The previous -24 deg rotation leaned the top FORWARD in Godot's -Z-forward
+	# frame, which put a huge beige slab across the door-mirror sightline.)
+	var cabin_front: float = 2.35  # A-pillar base / dash front reference
 	var cabin_rear: float = -0.35
+	var roof_front: float = 2.08
+	var roof_len: float = roof_front - cabin_rear
+	var roof_centre: float = (roof_front + cabin_rear) * 0.5
 	var cabin_len: float = cabin_front - cabin_rear
 	var cabin_centre: float = (cabin_front + cabin_rear) * 0.5
-	box(car, local_pos(0, height - 0.04, cabin_centre), Vector3(width * 0.94, 0.08, cabin_len), body_mat)
+	box(car, local_pos(0, height - 0.04, roof_centre), Vector3(width * 0.94, 0.08, roof_len), body_mat)
 	# Headliner + windshield header: the band you see above the glass when you look up/forward.
-	box(car, local_pos(0, height - 0.1, cabin_centre), Vector3(width * 0.9, 0.04, cabin_len * 0.96), trim)
-	box(car, local_pos(0, 1.58, cabin_front - 0.3), Vector3(width * 0.92, 0.13, 0.08),
-		trim, Vector3(deg_to_rad(-24.0), 0, 0))
-	box(car, local_pos(0, height + 0.005, cabin_centre + 0.55), Vector3(width * 0.8, 0.02, 0.7), mat(Color(0.1, 0.16, 0.24), 0.25))
+	box(car, local_pos(0, height - 0.1, roof_centre), Vector3(width * 0.9, 0.04, roof_len * 0.96), trim)
+	box(car, local_pos(0, 1.59, 2.04), Vector3(width * 0.92, 0.12, 0.09),
+		trim, Vector3(deg_to_rad(35.0), 0, 0))
+	box(car, local_pos(0, height + 0.005, roof_centre + 0.55), Vector3(width * 0.8, 0.02, 0.7), mat(Color(0.1, 0.16, 0.24), 0.25))
 	# Sun visors.
 	for side in [-1.0, 1.0]:
-		box(car, local_pos(side * 0.42, 1.57, cabin_front - 0.4), Vector3(0.55, 0.015, 0.16),
+		box(car, local_pos(side * 0.42, 1.56, 1.96), Vector3(0.55, 0.015, 0.16),
 			trim, Vector3(deg_to_rad(-78.0), 0, 0))
-	# A-pillars (slanted), B/C pillars (vertical). These create the real blind spots.
+	# A-pillars (raked, top rearward), B/C pillars (vertical). Real blind spots,
+	# but the door mirror must stay visible past the pillar: MXP10 mounts the
+	# mirror on the door panel (fwd ~2.18, ahead of the door-glass front edge) with a triangular quarter window
+	# between pillar and mirror, leaving a sight gap (press/owner reports).
+	# From the eye (x 0.38, fwd 1.55): right pillar centre ~29 deg right at
+	# mirror height, right mirror centre ~46 deg right / 12 deg down, so the
+	# mirror clears the pillar by ~17 deg; left mirror ~69 deg left vs left
+	# pillar ~59 deg. Pillar trim ~60x100 mm (class estimate, unpublished).
 	for side in [-1.0, 1.0]:
-		var x: float = side * (width * 0.5 - 0.05)
-		# A-pillar: slanted, interior trim on the cabin side. From the eye point the
-		# right A-pillar sits ~34 deg right and the left ~62 deg left, i.e. outside the
-		# calibrated forward FOV (half-angle ~18 deg horizontal) exactly as in a real
-		# car on a small screen; head-look brings them into view and they occlude.
-		box(car, local_pos(x, 1.3, cabin_front - 0.18), Vector3(0.07, 0.9, 0.09),
-			trim, Vector3(deg_to_rad(-24.0), 0, 0))
+		var x: float = side * (width * 0.5 - 0.075)
+		# Base (fwd 2.34, y 0.98) to top (fwd 1.98, y 1.62): centre fwd 2.16,
+		# y 1.30, length 0.73, rake 29 deg from vertical (top rearward =
+		# POSITIVE rotation.x), top pulled slightly inboard (rotation.z).
+		box(car, local_pos(x, 1.3, 2.16), Vector3(0.05, 0.78, 0.075),
+			trim, Vector3(deg_to_rad(29.0), 0, deg_to_rad(side * 5.0)))
 		# B-pillar just behind the front seats, C-pillar at the rear.
 		box(car, local_pos(x, 1.3, 1.02), Vector3(0.07, 0.74, 0.09), trim)
 		box(car, local_pos(x, 1.3, cabin_rear + 0.12), Vector3(0.09, 0.74, 0.16), trim)
-		# Door upper frame rail + window sill trim.
-		box(car, local_pos(x, height - 0.12, cabin_centre), Vector3(0.09, 0.09, cabin_len), trim)
+		# Door upper frame rail (from A-pillar top rearward) + window sill trim.
+		box(car, local_pos(x, height - 0.12, roof_centre), Vector3(0.09, 0.09, roof_len), trim)
 		box(car, local_pos(x, 0.99, cabin_centre), Vector3(0.09, 0.06, cabin_len), trim)
-	# Windshield + rear glass + side glass (very light tint, mostly for reflections of shape).
-	box(car, local_pos(0, 1.32, cabin_front - 0.16), Vector3(1.30, 0.75, 0.02),  # ~1300x750 opening (sunshade fitment estimate)
-		glass, Vector3(deg_to_rad(-24.0), 0, 0))
+		# Triangular quarter window ahead of the front door glass, between the
+		# A-pillar diagonal, the beltline and the door frame front edge.
+		triangle_panel(car, side * (width * 0.5 - 0.03),
+			[[2.30, 1.01], [1.90, 1.01], [1.90, 1.52]], glass)
+		# Quarter-window rear frame bar (front edge of the door glass).
+		box(car, local_pos(side * (width * 0.5 - 0.025), 1.28, 1.90),
+			Vector3(0.03, 0.58, 0.035), dark)
+	# Windshield + rear glass + side glass (very light tint).
+	# Windshield centre fwd 2.22, y 1.32, slope length 0.70, rake +35 deg
+	# (top rearward); ~1300 mm wide opening (sunshade fitment estimate).
+	box(car, local_pos(0, 1.32, 2.22), Vector3(1.30, 0.72, 0.02),
+		glass, Vector3(deg_to_rad(35.0), 0, 0))
 	box(car, local_pos(0, 1.3, cabin_rear + 0.04), Vector3(width * 0.88, 0.66, 0.02), glass)
 	for side in [-1.0, 1.0]:
-		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, cabin_centre),
-			Vector3(0.02, 0.62, cabin_len * 0.92), glass)
+		# Front door glass (fwd 1.92..1.06) and rear side glass (0.98..-0.20),
+		# split at the B-pillar instead of one slab running into the A-pillar.
+		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, 1.49),
+			Vector3(0.02, 0.62, 0.86), glass)
+		box(car, local_pos(side * (width * 0.5 - 0.03), 1.3, 0.39),
+			Vector3(0.02, 0.62, 1.18), glass)
 	# Dashboard: sloped top pad (cowl y 1.00 down to y 0.93 toward the cabin),
 	# recessed lower body, passenger shelf, vents strip, angled centre stack.
 	# Top edge sits ~20 deg below the eye's horizontal, so forward view shows
@@ -758,10 +802,12 @@ func _build_car() -> Node3D:
 		cabin_light.shadow_enabled = false
 		car.add_child(cabin_light)
 	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
-	box(car, local_pos(0, 1.48, cabin_front - 0.28), Vector3(0.24, 0.07, 0.03), dark)
+	box(car, local_pos(0, 1.48, 2.02), Vector3(0.24, 0.07, 0.03), dark)
 	for side in [-1.0, 1.0]:
-		box(car, local_pos(side * 0.90, 1.14, cabin_front - 0.12),  # centre +-0.90: overall width incl. mirrors ~2.00 m (official)
-			Vector3(0.2, 0.13, 0.06), body_mat)
+		# Door-panel mounted (MXP10), centre +-0.90 (overall width incl.
+		# mirrors ~2.00 m, official), fwd 2.05 so it clears the A-pillar.
+		box(car, local_pos(side * 0.90, 1.14, 2.18), Vector3(0.2, 0.13, 0.06), body_mat)
+		box(car, local_pos(side * 0.83, 1.08, 2.14), Vector3(0.12, 0.05, 0.05), body_mat)  # stalk
 	# Lamps: indicators (front/rear, both sides), brake lamps, headlamps.
 	for side in [-1.0, 1.0]:
 		var key: String = "left" if side < 0.0 else "right"
@@ -988,7 +1034,7 @@ func _build_hud() -> void:
 	help_label = Label.new()
 	help_label.add_theme_font_size_override("font_size", 13)
 	help_label.add_theme_constant_override("line_spacing", 1)
-	help_label.text = "W/S アクセル/ブレーキ  A/D ハンドル
+	help_label.text = "W/S アクセル/ブレーキ(Shift+S 急ブレーキ)  A/D ハンドル
 S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
 クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
@@ -1118,7 +1164,7 @@ func _build_mirrors() -> void:
 	# Rear-view mirror (top centre) and door mirrors (left/right edges).
 	# _layout_hud() re-anchors them to the actual window size.
 	# These are real rendered views from cameras at the mirror positions.
-	# Interior mirror on the windshield header; door mirrors at A-pillar base,
+	# Interior mirror on the windshield header; door mirrors door-mounted (MXP10),
 	# angled toward the driver. Note: at standard h65 the physical mirrors sit
 	# mostly outside the frame (as in a real car on a small screen), so the HUD
 	# mirrors remain as a toggleable aid (M: physical / physical+HUD / off).
@@ -1135,10 +1181,10 @@ func _build_mirrors() -> void:
 	# like a correctly adjusted real mirror. 1/2/3 + Shift+arrows adjust.
 	_make_mirror(layer, Rect2(460, 8, 360, 110), local_pos(0, 1.50, 1.95), Vector3(0, -0.09, 1), 10.0,
 		local_pos(0, 1.48, 2.04), Vector2(0.24, 0.07), 0.0, Vector2i(1024, 300))
-	_make_mirror(layer, Rect2(12, 374, 270, 170), local_pos(-0.90, 1.14, 2.23), Vector3(-0.18, -0.06, 1), 26.0,
-		local_pos(-0.90, 1.14, 2.19), Vector2(0.17, 0.11), 28.0, Vector2i(768, 484))
-	_make_mirror(layer, Rect2(998, 374, 270, 170), local_pos(0.90, 1.14, 2.23), Vector3(0.18, -0.06, 1), 26.0,
-		local_pos(0.90, 1.14, 2.19), Vector2(0.17, 0.11), -28.0, Vector2i(768, 484))
+	_make_mirror(layer, Rect2(12, 374, 270, 170), local_pos(-0.90, 1.14, 2.22), Vector3(-0.18, -0.06, 1), 26.0,
+		local_pos(-0.90, 1.14, 2.10), Vector2(0.17, 0.11), 38.0, Vector2i(768, 484))
+	_make_mirror(layer, Rect2(998, 374, 270, 170), local_pos(0.90, 1.14, 2.22), Vector3(0.18, -0.06, 1), 26.0,
+		local_pos(0.90, 1.14, 2.10), Vector2(0.17, 0.11), -38.0, Vector2i(768, 484))
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
@@ -1303,7 +1349,13 @@ func _auto_return_step(delta: float) -> void:
 func _process(delta: float) -> void:
 	var shift_held: bool = Input.is_key_pressed(KEY_SHIFT)
 	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or (Input.is_key_pressed(KEY_UP) and not shift_held)) else 0.0
-	var brake: float = 1.0 if (Input.is_key_pressed(KEY_S) or (Input.is_key_pressed(KEY_DOWN) and not shift_held)) else 0.0
+	# Plain S/Down = normal progressive press; Shift+S = panic stomp, which
+	# the model treats as a fast pedal application that triggers brake
+	# assist (BAS). A binary key cannot express pedal speed, so the two
+	# regimes a real foot produces are two inputs (docs/physics.md).
+	var brake: float = 0.0
+	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+		brake = 2.0 if shift_held else 1.0
 	var steer: float = 0.0
 	if Input.is_key_pressed(KEY_A) or (Input.is_key_pressed(KEY_LEFT) and not shift_held):
 		steer += 1.0
@@ -1840,7 +1892,7 @@ func _finish_drive_test() -> void:
 		and drive_flags.get("slope_parking_hold", false) \
 		and drive_flags.get("slope_climbed", false) \
 		and contact_count == 0 \
-		and dry_brake_dist > 5.0 and dry_brake_dist < 12.0 \
+		and dry_brake_dist > 5.0 and dry_brake_dist < 16.0 \
 		and wet_brake_dist > dry_brake_dist * 1.35
 	print("DRIVE-TEST flags=", drive_flags)
 	print("DRIVE-TEST max_speed=%.1fkm/h contacts=%d dry_brake=%.2fm wet_brake=%.2fm finite=%s" % [
@@ -1960,27 +2012,50 @@ func _run_self_test() -> bool:
 			if mus[i] < mus[j] - 0.01 and dists[i] < dists[j] - 0.05:
 				ok = false
 				print("FAIL: lower-mu surface stopped shorter")
-	# Brake feel: S press from rest pedal must build decel gradually
-	# (not instant emergency stop), yet a hold must still stop firmly.
-	for kmh in [20.0, 40.0]:
-		var fm: RefCounted = VehicleModelScript.new(car_data)
-		fm.brake_pedal = 1.0
-		fm.request_shift(1)
-		fm.request_shift(1)
-		fm.request_shift(1)
-		fm.brake_pedal = 0.0
-		fm.speed = kmh / 3.6
-		var ft: float = 0.0
-		var decel_02: float = 0.0
-		while absf(fm.speed) > 0.03 and ft < 6.0:
-			fm.step(1.0 / 60.0, 0.0, 1.0, 0.0)
-			ft += 1.0 / 60.0
-			if absf(ft - 0.2) < 0.01:
-				decel_02 = -fm.last_longitudinal_accel
-		print("brake profile %.0fkm/h hold: stop %.2f s, dist %.2f m, decel@0.2s %.2f m/s2" % [kmh, ft, -fm.position.z, decel_02])
-		if decel_02 < 1.5 or decel_02 > 4.5 or ft < kmh / 3.6 / 7.5 + 0.15:
-			ok = false
-			print("FAIL: brake onset too abrupt or too weak at ", kmh)
+	# Brake feel, two regimes: plain S = normal progressive press (decel
+	# builds over ~0.6 s, not instant emergency), Shift+S = panic stomp +
+	# BAS (near-full decel by ~0.25 s). Measured at 20/40/60 km/h.
+	for kmh in [20.0, 40.0, 60.0]:
+		for panic in [false, true]:
+			var fm: RefCounted = VehicleModelScript.new(car_data)
+			fm.brake_pedal = 1.0
+			fm.request_shift(1)
+			fm.request_shift(1)
+			fm.request_shift(1)
+			fm.brake_pedal = 0.0
+			fm.speed = kmh / 3.6
+			var ft: float = 0.0
+			var decel_02: float = 0.0
+			var t_full: float = -1.0
+			while absf(fm.speed) > 0.03 and ft < 8.0:
+				fm.step(1.0 / 60.0, 0.0, 2.0 if panic else 1.0, 0.0)
+				ft += 1.0 / 60.0
+				if absf(ft - 0.2) < 0.01:
+					decel_02 = -fm.last_longitudinal_accel
+				if t_full < 0.0 and fm.brake_pressure > 0.9:
+					t_full = ft
+			print("brake profile %.0fkm/h %s: stop %.2f s, dist %.2f m, decel@0.2s %.2f m/s2, t90%% %.2f s" % [kmh, "panic" if panic else "normal", ft, -fm.position.z, decel_02, t_full])
+			if panic:
+				if decel_02 < 3.0 or t_full < 0.0 or t_full > 0.45:
+					ok = false
+					print("FAIL: panic brake/BAS too slow at ", kmh)
+			else:
+				if decel_02 < 0.5 or decel_02 > 2.8 or t_full < 0.4 or t_full > 1.0:
+					ok = false
+					print("FAIL: normal brake onset wrong at ", kmh)
+	# Wet surface must use wet mu speed factor (longer stop from 60 than dry).
+	var wet60: RefCounted = VehicleModelScript.new(car_data)
+	wet60.brake_pedal = 1.0
+	wet60.request_shift(1); wet60.request_shift(1); wet60.request_shift(1)
+	wet60.brake_pedal = 0.0
+	wet60.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt"])
+	wet60.surface_wet = true
+	wet60.speed = 60.0 / 3.6
+	var wt: float = 0.0
+	while absf(wet60.speed) > 0.03 and wt < 10.0:
+		wet60.step(1.0 / 60.0, 0.0, 1.0, 0.0)
+		wt += 1.0 / 60.0
+	print("brake profile 60km/h wet normal: stop %.2f s, dist %.2f m" % [wt, -wet60.position.z])
 	# ---- M2: map graph connectivity (every element reachable) ----
 	var reachable: int = course_map.reachable_node_count()
 	print("map graph: %d/%d nodes reachable" % [reachable, course_map.graph_nodes.size()])

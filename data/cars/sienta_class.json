@@ -26,7 +26,8 @@
     "all dynamics values: front weight fraction, CG height, cornering stiffness, steering inertia/damping/friction, trail, CdA - defensible class estimates, not measured from a specific car",
     "mu values are typical passenger-tire ranges from literature, not a specific tire compound measurement",
     "creep_accel_m_s2 0.85: AT creep torque cap chosen so creep holds a 7% grade (0.68 m/s2) but rolls back on 11% (1.07 m/s2), as many real AT cars do",
-    "pedal rates/curve/lags: keyboard binary input mapped to pedal travel (full brake travel ~0.25 s, pressure demand = pedal^1.8 so shallow travel is gentle, first-order pressure lag tau 0.06 s; decel ~3.2 m/s2 at 0.2 s, near JNCAP brake-apply setup of 4.0 m/s2 in 0.2 s); throttle two-stage travel + engine lag tau 0.15 s. Estimates, not measured from a specific car"
+    "brake pedal two-regime mapping: normal press two-stage travel (bite 45% at 2.2/s, deep 1.4/s, full ~0.6 s), panic stomp 6/s + BAS demand 0.95; pressure demand pedal^1.6, lag tau 0.06 s. Anchored to UN R13-H pedal-force ramp 100-200 N/s normal, NCAP 500 N in 0.15-0.25 s emergency, JNCAP 4.0 m/s2 in 0.2 s firm press; mapping itself is an estimate, not measured from a specific car",
+    "mu speed dependence (dry -0.15%/m/s above 8 m/s, wet -0.6%/m/s) and brake fade (effectiveness 1.0 to 250C, 0.75 at 450C, thermal capacity 2500 J/K): direction from literature, magnitudes class estimates"
   ],
   "eye_point_m": {
     "eye_forward_from_rear_axle_m": 1.55,
@@ -50,8 +51,13 @@
     "throttle_pedal_bite_point": 0.4,
     "throttle_release_rate_per_s": 4.0,
     "engine_force_lag_tau_s": 0.15,
-    "brake_pedal_press_rate_per_s": 4.0,
-    "brake_pedal_curve_exponent": 1.8
+    "brake_pedal_curve_exponent": 1.6,
+    "brake_pedal_bite_point": 0.45,
+    "brake_pedal_rate_initial_per_s": 2.2,
+    "brake_pedal_rate_deep_per_s": 1.4,
+    "brake_pedal_rate_panic_per_s": 6.0,
+    "brake_assist_demand": 0.95,
+    "brake_thermal_capacity_j_per_k": 2500.0
   },
   "published_values": [
     "length_m, width_m, height_m: MXP10 Sienta 4260 x 1695 x 1695 mm (2WD; E-Four height 1715), Toyota spec",

@@ -184,6 +184,31 @@ typical seat centre spacing ~760 mm.
 | Hood height/length | not published | — | cowl 1.03 m, nose 0.85 m, panel ~1.10 m | unverified | photo-measure |
 | Seat cushion/backrest size | not published | — | 540-560 mm wide cushion | unverified, typical | keep |
 
+## A-pillar / windshield rake fix (2026-12-15)
+
+User screenshot showed the A-pillar slanting the wrong way and hiding
+the door mirror. Root cause was a sign error, not just an estimate:
+rotation.x = -24 deg in Godot's -Z-forward frame leans the pillar top
+FORWARD (top fwd 2.35/y 1.71, base fwd 1.99/y 0.89), so at mirror
+height the pillar sat at the same bearing as the mirror (~37 deg right
+from the eye) and occluded it. A real windshield/A-pillar top is
+REARWARD of its base.
+
+Fixed geometry (photo-estimated, rake in the 28-35 deg range noted
+above): windshield base fwd 2.42/y 1.03 (cowl), header fwd 2.02/y 1.60,
+rake 35 deg from vertical; A-pillar base fwd 2.34/y 0.98 to top
+fwd 1.98/y 1.62, rake 29 deg, trim section 50x75 mm. Door mirror
+door-mounted per MXP10 at x +/-0.90, fwd 2.18, ahead of the door-glass
+front edge (fwd 1.90), with a triangular quarter window between
+pillar, beltline and door frame. Bearings from the eye (x 0.38,
+fwd 1.55): right pillar ~29 deg right at mirror height, right mirror
+~40 deg right/11 deg down (clears by ~11 deg); left mirror ~64 deg
+left vs left pillar ~59 deg. Press/owner reports agree qualitatively:
+large triangular window, mirror moved from A-pillar base to door panel,
+a visible gap between pillar and mirror, good diagonal visibility
+(Car Watch / CARPRIME below). Exact rake/base/top remain unpublished;
+photo measurement against wheelbase is still the way to tighten them.
+
 ## Sources
 
 - Toyota Sienta spec sheet (MXP10, current): https://toyota.jp/pages/contents/sienta/003_p_001/pdf/sienta_spec_202511.pdf
