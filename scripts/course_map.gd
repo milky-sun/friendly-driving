@@ -410,6 +410,39 @@ func _kerb_along(points: Array, offset: float, name: String) -> void:
 			var heading: float = atan2(-d.x, -d.y)
 			add_obstacle_obb(mid, Vector2(0.12, seg_len * 0.5 + 0.05), heading, name)
 
+func _corner_fillet(corner: Vector2, dir_a: Vector2, dir_b: Vector2,
+		radius: float, name: String) -> void:
+	# すみ切り: real school/town corners are rounded (school standard:
+	# corner-cut radius >= 5 m), not square points. Kerb arc of the given
+	# radius tangent to both edges, with matching collision segments, so
+	# the inner rear wheel tracks a smooth arc instead of a protruding
+	# square corner. dir_a/dir_b point from the corner along each edge
+	# into the non-road quadrant.
+	var centre: Vector2 = corner + (dir_a + dir_b) * radius
+	var kerb_mat := mat(Color(0.42, 0.42, 0.4))
+	var white := unshaded(Color(0.92, 0.92, 0.9))
+	var segs: int = 7
+	var prev: Vector2 = corner + dir_a * radius
+	for i in range(1, segs + 1):
+		var t: float = float(i) / float(segs)
+		var ang_a: float = atan2(-dir_a.y, -dir_a.x)
+		var ang_b: float = atan2(-dir_b.y, -dir_b.x)
+		var ang: float = lerpf(ang_a, ang_b, t)
+		if absf(ang_b - ang_a) > PI:
+			ang = ang_a + wrapf(ang_b - ang_a, -PI, PI) * t
+		var p: Vector2 = centre + Vector2(cos(ang), sin(ang)) * radius
+		var d: Vector2 = p - prev
+		var seg_len: float = d.length()
+		if seg_len > 0.05:
+			var mid: Vector2 = (prev + p) * 0.5
+			var yaw: float = atan2(-d.y, d.x)
+			box(Vector3(mid.x, 0.075, mid.y), Vector3(seg_len + 0.08, 0.15, 0.24),
+				kerb_mat, Vector3(0, yaw, 0))
+			ground_strip(prev, p, 0.12, 0.045, white)
+			var heading: float = atan2(-d.x, -d.y)
+			add_obstacle_obb(mid, Vector2(0.12, seg_len * 0.5 + 0.04), heading, name)
+		prev = p
+
 func _pole(pos: Vector2, height: float, name: String, radius: float = 0.07) -> void:
 	cylinder(Vector3(pos.x, height * 0.5, pos.y), radius, height, mat(Color(0.35, 0.37, 0.4), 0.5))
 	add_obstacle_circle(pos, radius + 0.05, name)
@@ -625,6 +658,21 @@ func build() -> void:
 	s_kerb_pts[s_kerb_pts.size() - 1] = Vector2(-84.5, 29)
 	_kerb_along(s_kerb_pts, 1.87, "S字の縁石")
 	_draw_edge_lines([Vector2(10, -50), Vector2(10, 50)], 1.93)
+
+	# すみ切り corner fillets (school standard radius >= 5 m). Loop inner
+	# corners, signal intersections, town corners; crank bend inner kerbs.
+	_corner_fillet(Vector2(-126, -66), Vector2(1, 0), Vector2(0, 1), 5.0, "周回のすみ切り")
+	_corner_fillet(Vector2(-34, -66), Vector2(-1, 0), Vector2(0, 1), 5.0, "周回のすみ切り")
+	_corner_fillet(Vector2(-34, 66), Vector2(-1, 0), Vector2(0, -1), 5.0, "周回のすみ切り")
+	_corner_fillet(Vector2(-126, 66), Vector2(1, 0), Vector2(0, -1), 5.0, "周回のすみ切り")
+	for sx in [-1.0, 1.0]:
+		for sz in [-1.0, 1.0]:
+			_corner_fillet(Vector2(-80 + sx * 3.5, sz * 3.5),
+				Vector2(sx, 0), Vector2(0, sz), 5.0, "信号①のすみ切り")
+			_corner_fillet(Vector2(70 + sx * 3.0, sz * 3.0),
+				Vector2(sx, 0), Vector2(0, sz), 3.5, "信号②のすみ切り")
+	_corner_fillet(Vector2(-110.13, -48.13), Vector2(1, 0), Vector2(0, 1), 1.87, "クランクの縁石")
+	_corner_fillet(Vector2(-101.87, -51.87), Vector2(-1, 0), Vector2(0, -1), 1.87, "クランクの縁石")
 
 	# ---- graph (connectivity self-test; lane-network seed for M3) ----
 	var node_defs: Dictionary = {

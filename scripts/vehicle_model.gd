@@ -25,6 +25,8 @@ var steering_velocity: float = 0.0  # rad/s, road-wheel equivalent
 var gear_index: int = 0  # P
 var throttle_pedal: float = 0.0
 var brake_pedal: float = 0.0
+var brake_pressure: float = 0.0  # lagged brake force demand (0..1 of system cap)
+var engine_force_frac: float = 0.0  # lagged engine force demand
 var parking_brake: bool = false
 var last_shift_message: String = ""
 var surface_mu: float = 0.85
@@ -124,6 +126,13 @@ func _steering_step(delta: float, steer_input: float) -> void:
 		steering_angle = -limit
 		steering_velocity = maxf(steering_velocity, 0.0)
 
+func _pedal_step(pedal: float, target: float, delta: float, bite: float,
+		rate_initial: float, rate_deep: float, rate_release: float) -> float:
+	if target > pedal:
+		var rate: float = rate_initial if pedal < bite else rate_deep
+		return minf(target, pedal + rate * delta)
+	return maxf(target, pedal - rate_release * delta)
+
 func step(delta: float, throttle_input: float, brake_input: float, steer_input: float) -> void:
 	var pt: Dictionary = data["powertrain_at"]
 	var dyn: Dictionary = data["dynamics"]
@@ -132,8 +141,28 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	var b: float = cg_from_rear_axle()  # CG to rear axle
 	var h: float = float(dyn["cg_height_m"])
 
-	throttle_pedal = move_toward(throttle_pedal, clampf(throttle_input, 0.0, 1.0), delta * 2.5)
-	brake_pedal = move_toward(brake_pedal, clampf(brake_input, 0.0, 1.0), delta * 4.0)
+	# Pedal travel: keyboard input is binary, a real foot is not. The pedal
+	# takes ~0.25 s to travel fully and pressure demand is pedal^1.8, so
+	# shallow travel (a tap) is gentle braking and only deep travel reaches
+	# emergency decel. Previously brake force was linear in a 4/s pedal ramp
+	# straight to the 7.5 m/s2 cap, so every S press was an emergency stop:
+	# 20 km/h stopped in 0.85 s and 10 km/h in 0.48 s, which felt like
+	# instant stopping rather than friction. Now decel is ~3.2 m/s2 at
+	# 0.2 s (JNCAP brake-apply setup: 4.0 m/s2 in 0.2 s) and full by ~0.4 s.
+	throttle_pedal = _pedal_step(throttle_pedal, clampf(throttle_input, 0.0, 1.0), delta,
+		float(pt["throttle_pedal_bite_point"]), float(pt["throttle_pedal_rate_initial_per_s"]),
+		float(pt["throttle_pedal_rate_deep_per_s"]), float(pt["throttle_release_rate_per_s"]))
+	brake_pedal = move_toward(brake_pedal, clampf(brake_input, 0.0, 1.0),
+		delta * (float(pt["brake_pedal_press_rate_per_s"]) if brake_input > brake_pedal
+		else float(pt["brake_pedal_release_rate_per_s"])))
+	# Hydraulic pressure / tire force build-up and engine torque response lag
+	# the pedal (first-order, tau 0.06 s brake / 0.15 s engine), which also
+	# limits deceleration jerk at onset instead of a step to full decel.
+	var brake_demand: float = pow(brake_pedal, float(pt["brake_pedal_curve_exponent"]))
+	brake_pressure += (brake_demand - brake_pressure) \
+		* (1.0 - exp(-delta / float(pt["brake_pressure_lag_tau_s"])))
+	engine_force_frac += (throttle_pedal - engine_force_frac) \
+		* (1.0 - exp(-delta / float(pt["engine_force_lag_tau_s"])))
 	_steering_step(delta, steer_input)
 
 	# Axle loads with longitudinal load transfer from the previous step.
@@ -169,9 +198,9 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		"D", "R":
 			var dir: float = 1.0 if gear() == "D" else -1.0
 			var creep: float = dir * (float(pt["creep_speed_drive_m_s"]) if dir > 0.0 else float(pt["creep_speed_reverse_m_s"]))
-			if throttle_pedal > 0.01 and brake_pedal < 0.05:
+			if engine_force_frac > 0.01 and brake_pedal < 0.05:
 				var taper: float = clampf(1.0 - absf(speed) / float(pt["max_speed_m_s"]), 0.15, 1.0)
-				var engine_fx: float = dir * float(pt["max_accel_m_s2"]) * throttle_pedal * taper * mass
+				var engine_fx: float = dir * float(pt["max_accel_m_s2"]) * engine_force_frac * taper * mass
 				# Front-wheel drive traction limit.
 				engine_fx = clampf(engine_fx, -mu_front * fz_front, mu_front * fz_front)
 				fx += engine_fx
@@ -185,8 +214,13 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		"N":
 			pass
 	# Brakes: system capability capped by the friction circle (ABS threshold).
-	if brake_pedal > 0.01 or parking_brake:
-		var pedal: float = maxf(brake_pedal, 1.0 if parking_brake else 0.0)
+	if brake_pressure > 0.005 or parking_brake:
+		var pedal: float = maxf(brake_pressure, 1.0 if parking_brake else 0.0)
+		# Low-speed taper: a real driver eases pressure as the car comes to
+		# rest so deceleration fades instead of snapping to zero with a jerk.
+		# Only for moderate pedal; a deep/emergency press keeps full force.
+		if pedal < 0.85 and absf(speed) < 1.5:
+			pedal *= lerpf(0.35, 1.0, clampf(absf(speed) / 1.5, 0.0, 1.0))
 		var circle: float = sqrt(maxf(pow(surface_mu * weight, 2.0) - fy_total * fy_total, 0.0))
 		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * pedal * mass, circle)
 		if absf(speed) > 0.001:
@@ -263,6 +297,8 @@ func reset() -> void:
 	gear_index = 0
 	throttle_pedal = 0.0
 	brake_pedal = 0.0
+	brake_pressure = 0.0
+	engine_force_frac = 0.0
 	parking_brake = false
 	last_shift_message = ""
 	last_longitudinal_accel = 0.0

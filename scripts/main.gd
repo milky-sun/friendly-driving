@@ -1395,7 +1395,7 @@ func _update_hud() -> void:
 補助 %s
 場所 %s 接触 %d回%s" % [
 		model.steering_wheel_angle_deg(), rad_to_deg(model.steering_angle),
-		model.throttle_pedal * 100.0, model.brake_pedal * 100.0,
+		model.throttle_pedal * 100.0, model.brake_pressure * 100.0,
 		FOV_MODE_NAMES[fov_mode], driver_camera.fov, horizontal_fov(driver_camera.fov),
 		assists, course_map.location_name(Vector2(model.position.x, model.position.z)),
 		contact_count, "（コース外！）" if offroad > 1.0 else ""]
@@ -1445,13 +1445,14 @@ var drive_route: Array = [
 	{"p": Vector2(-109, -50), "v": 3.5, "lock": 1.0},
 	{"p": Vector2(-105, -49.6), "v": 6.0, "shot": "03-crank"},
 	{"p": Vector2(-103.4, -50), "v": 5.0},
-	{"p": Vector2(-101, -49), "v": 5.0, "lock": -1.0},
-	{"p": Vector2(-100, -46.6), "v": 5.0, "lock": -1.0},
-	{"p": Vector2(-100, -42), "v": 7.0},
-	{"p": Vector2(-100, -12), "v": 12.0},
+	{"p": Vector2(-101, -49), "v": 3.0, "lock": -1.0},
+	{"p": Vector2(-100, -46.6), "v": 3.0, "lock": -1.0},
+	{"p": Vector2(-100.6, -42), "v": 7.0},
+	{"p": Vector2(-100.6, -12), "v": 12.0},
 	{"p": Vector2(-98.5, -5), "v": 9.0},
-	{"p": Vector2(-94, -1.75), "v": 9.0},
-	{"p": Vector2(-85, -1.75), "v": 12.0},
+	{"p": Vector2(-94, -1.6), "v": 9.0},
+	{"p": Vector2(-85, -1.6), "v": 12.0},
+	{"p": Vector2(-72, -1.6), "v": 12.0},
 	{"p": Vector2(-60, -1.75), "v": 25.0},
 	{"p": Vector2(0, -1.75), "v": 25.0},
 	{"p": Vector2(4, -1.75), "v": 9.0},
@@ -1861,6 +1862,27 @@ func _run_self_test() -> bool:
 			if mus[i] < mus[j] - 0.01 and dists[i] < dists[j] - 0.05:
 				ok = false
 				print("FAIL: lower-mu surface stopped shorter")
+	# Brake feel: S press from rest pedal must build decel gradually
+	# (not instant emergency stop), yet a hold must still stop firmly.
+	for kmh in [20.0, 40.0]:
+		var fm: RefCounted = VehicleModelScript.new(car_data)
+		fm.brake_pedal = 1.0
+		fm.request_shift(1)
+		fm.request_shift(1)
+		fm.request_shift(1)
+		fm.brake_pedal = 0.0
+		fm.speed = kmh / 3.6
+		var ft: float = 0.0
+		var decel_02: float = 0.0
+		while absf(fm.speed) > 0.03 and ft < 6.0:
+			fm.step(1.0 / 60.0, 0.0, 1.0, 0.0)
+			ft += 1.0 / 60.0
+			if absf(ft - 0.2) < 0.01:
+				decel_02 = -fm.last_longitudinal_accel
+		print("brake profile %.0fkm/h hold: stop %.2f s, dist %.2f m, decel@0.2s %.2f m/s2" % [kmh, ft, -fm.position.z, decel_02])
+		if decel_02 < 1.5 or decel_02 > 4.5 or ft < kmh / 3.6 / 7.5 + 0.15:
+			ok = false
+			print("FAIL: brake onset too abrupt or too weak at ", kmh)
 	# ---- M2: map graph connectivity (every element reachable) ----
 	var reachable: int = course_map.reachable_node_count()
 	print("map graph: %d/%d nodes reachable" % [reachable, course_map.graph_nodes.size()])
