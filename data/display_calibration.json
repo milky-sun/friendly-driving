@@ -1,8 +1,19 @@
 {
-	"comment": "Measure your own setup. display_height_m = physical height of the game window image; viewing_distance_m = eye to screen. Used by 校正 (1:1) FOV mode. fov_mode: 0=標準 h65 default, 1=校正 1:1, 2=広角 h75; G cycles and saves. seat_fore_m/seat_height_m: virtual seat adjustment (I/K, U/J). See docs/vision.md.",
+	"comment": "Measure your own setup. display_height_m = physical height of the game window image; viewing_distance_m = eye to screen. Used by 校正 (1:1) FOV mode. fov_mode: 0=標準 h65 default, 1=校正 1:1, 2=広角 h75; G cycles and saves. seat_fore_m/seat_height_m: virtual seat adjustment (I/K, U/J). See docs/vision.md. mirror_yaw_deg/mirror_pitch_deg: mirror angle adjustment [interior,left,right] (1/2/3 select, Shift+arrows, 0 reset). mirror_hud_size_mode: 0=real angular size, 1=standard aid (default), 2=large aid; B cycles. See docs/vision.md mirror section.",
 	"display_height_m": 0.215,
 	"viewing_distance_m": 0.55,
 	"fov_mode": 0,
 	"seat_fore_m": 0.0,
-	"seat_height_m": 0.0
+	"seat_height_m": 0.0,
+	"mirror_yaw_deg": [
+		0.0,
+		0.0,
+		0.0
+	],
+	"mirror_pitch_deg": [
+		0.0,
+		0.0,
+		0.0
+	],
+	"mirror_hud_size_mode": 1
 }

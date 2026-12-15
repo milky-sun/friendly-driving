@@ -44,6 +44,20 @@ var assist_corners: bool = false
 var assist_path: bool = false
 var overhead_view: bool = false
 var mirror_mode: int = 1  # M cycles: 0=physical mirrors only, 1=physical+HUD aid, 2=off
+# Mirror angle adjustment (1/2/3 select left/interior/right, Shift+arrows
+# adjust, 0 resets selected). Offsets in degrees, persisted. Index order
+# everywhere below: 0=interior, 1=left door, 2=right door.
+var mirror_selected: int = 0
+var mirror_yaw_deg: Array[float] = [0.0, 0.0, 0.0]
+var mirror_pitch_deg: Array[float] = [0.0, 0.0, 0.0]
+const MIRROR_NAMES: Array[String] = ["ルームミラー", "左ドアミラー", "右ドアミラー"]
+# HUD mirror size (B cycles): 0=実角 (angular size matched to the real
+# mirror as seen from the eye), 1=標準補助 (default aid: interior ~real
+# angular size, door mirrors enlarged), 2=大補助. Per-mirror factors
+# relative to the base rect; math in docs/vision.md.
+var mirror_hud_size_mode: int = 1
+const MIRROR_HUD_SIZE_NAMES: Array[String] = ["実角", "標準補助", "大補助"]
+const MIRROR_HUD_SIZE_FACTORS: Array = [[1.0, 0.45, 0.76], [1.0, 1.0, 1.0], [1.25, 1.35, 1.35]]
 var mirrors_on: bool = true  # legacy QA flag (--no-mirrors sets mode 2)
 var corner_markers: Array[MeshInstance3D] = []
 var path_mesh_instance: MeshInstance3D
@@ -125,6 +139,14 @@ func _ready() -> void:
 	fov_mode = clampi(int(display_cfg.get("fov_mode", 0)), 0, 2)
 	seat_fore_m = clampf(float(display_cfg.get("seat_fore_m", 0.0)), -0.10, 0.10)
 	seat_height_m = clampf(float(display_cfg.get("seat_height_m", 0.0)), -0.06, 0.06)
+	var myaw: Array = display_cfg.get("mirror_yaw_deg", [0.0, 0.0, 0.0])
+	var mpitch: Array = display_cfg.get("mirror_pitch_deg", [0.0, 0.0, 0.0])
+	for i in range(3):
+		if i < myaw.size():
+			mirror_yaw_deg[i] = clampf(float(myaw[i]), -15.0, 15.0)
+		if i < mpitch.size():
+			mirror_pitch_deg[i] = clampf(float(mpitch[i]), -10.0, 10.0)
+	mirror_hud_size_mode = clampi(int(display_cfg.get("mirror_hud_size_mode", 1)), 0, 2)
 	model = VehicleModelScript.new(car_data)
 	var dyn0: Dictionary = car_data["dynamics"]
 	# Surface types (mu from shared JSON; ranges/sources in docs/physics.md).
@@ -214,6 +236,16 @@ func _ready() -> void:
 	if "--look-mirror" in OS.get_cmdline_user_args():  # glance up-right at physical mirrors
 		head_yaw = deg_to_rad(20.0)
 		head_pitch = deg_to_rad(13.0)
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--mirror-adjust="):  # QA: index,yaw_deg,pitch_deg (not persisted)
+			var mp: PackedStringArray = arg.trim_prefix("--mirror-adjust=").split(",")
+			if mp.size() == 3:
+				var mi: int = clampi(int(mp[0]), 0, 2)
+				mirror_selected = mi
+				mirror_yaw_deg[mi] = clampf(float(mp[1]), -15.0, 15.0)
+				mirror_pitch_deg[mi] = clampf(float(mp[2]), -10.0, 10.0)
+		if arg.begins_with("--mirror-size="):  # QA only
+			mirror_hud_size_mode = clampi(int(arg.trim_prefix("--mirror-size=")), 0, 2)
 	if fov_override_deg > 0.0:
 		driver_camera.fov = fov_override_deg
 	if "--no-mirrors" in OS.get_cmdline_user_args():
@@ -807,6 +839,9 @@ func _save_display_cfg() -> void:
 	display_cfg["fov_mode"] = fov_mode
 	display_cfg["seat_fore_m"] = seat_fore_m
 	display_cfg["seat_height_m"] = seat_height_m
+	display_cfg["mirror_yaw_deg"] = mirror_yaw_deg
+	display_cfg["mirror_pitch_deg"] = mirror_pitch_deg
+	display_cfg["mirror_hud_size_mode"] = mirror_hud_size_mode
 	var f := FileAccess.open("res://data/display_calibration.json", FileAccess.WRITE)
 	if f:  # exported builds may be read-only; failing to persist is not fatal
 		f.store_string(JSON.stringify(display_cfg, "\t") + "\n")
@@ -958,7 +993,7 @@ S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
 クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
 F1四隅 F2進路 F3俯瞰  I/K・U/J シート
-C校正 G視野 N減光 V路面切替  Mミラー表示切替\nL自動復帰 Hヘルプ Tリセット"
+C校正 G視野 N減光 V路面切替  Mミラー表示 Bミラー大きさ\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -1004,26 +1039,32 @@ func _layout_hud() -> void:
 		calib_panel.position = Vector2(16 * u, size.y * 0.34)
 	# Mirrors: rear top-centre, door mirrors at left/right edges, mid-lower height.
 	if mirror_rects.size() == 3:
-		var rw: float = 300 * u
+		# Base rects at 720p-equivalent u=1: interior 360x110 (angular size
+		# ~20.3x6.6 deg at standard h65 on 16:10, vs real mirror 21.0x6.2
+		# from the eye: angular-matched), door 270x170 (~15.2x10.2 deg vs
+		# real left 6.8x4.4 / right 11.6x7.5: an enlarged training aid).
+		var factors: Array = MIRROR_HUD_SIZE_FACTORS[mirror_hud_size_mode]
+		var rw: float = 360 * u * float(factors[0])
 		mirror_rects[0].position = Vector2((size.x - rw) * 0.5, 10 * u)
-		mirror_rects[0].size = Vector2(rw, 98 * u)
-		var dw: float = 250 * u
+		mirror_rects[0].size = Vector2(rw, 110 * u * float(factors[0]))
 		# Fit door mirrors between help panel and speed/gear panel so they
 		# never overlap either, whatever the window height.
 		var mirror_top: float = help_bottom + 8 * u
-		var dh: float = minf(160 * u, maxf(60 * u, dash_top - 8 * u - mirror_top))
-		mirror_rects[1].position = Vector2(12 * u, mirror_top)
-		mirror_rects[1].size = Vector2(dw, dh)
-		mirror_rects[2].position = Vector2(size.x - dw - 12 * u, mirror_top)
-		mirror_rects[2].size = Vector2(dw, dh)
+		for i in [1, 2]:
+			var dw: float = 270 * u * float(factors[i])
+			var dh: float = minf(170 * u * float(factors[i]),
+				maxf(50 * u, dash_top - 8 * u - mirror_top))
+			mirror_rects[i].position = Vector2(12 * u if i == 1 else size.x - dw - 12 * u, mirror_top)
+			mirror_rects[i].size = Vector2(dw, dh)
 		for i in range(3):
 			mirror_borders[i].position = mirror_rects[i].position - Vector2(4, 4)
 			mirror_borders[i].size = mirror_rects[i].size + Vector2(8, 8)
+			mirror_borders[i].color = Color(1.0, 0.75, 0.15) if i == mirror_selected else Color(0.08, 0.09, 0.11)
 
 func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_dir: Vector3, fov: float,
-		quad_pos: Vector3, quad_size: Vector2, quad_yaw_deg: float) -> void:
+		quad_pos: Vector3, quad_size: Vector2, quad_yaw_deg: float, vp_size: Vector2i) -> void:
 	var viewport := SubViewport.new()
-	viewport.size = Vector2i(int(rect.size.x), int(rect.size.y))
+	viewport.size = vp_size  # render above HUD display size so the image stays sharp
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	viewport.own_world_3d = false
 	add_child(viewport)
@@ -1046,7 +1087,7 @@ func _make_mirror(layer: CanvasLayer, rect: Rect2, local_offset: Vector3, local_
 	layer.add_child(tex)
 	mirror_rects.append(tex)
 	mirror_cameras.append(cam)
-	mirror_defs.append({"offset": local_offset, "dir": local_dir})
+	mirror_defs.append({"offset": local_offset, "dir": local_dir, "quad_yaw": quad_yaw_deg})
 	# Physical mirror on the car body: same rendered view on a quad at the real
 	# mirror location, facing the driver. UV is flipped horizontally because a
 	# mirror reverses left/right (a plain backward camera would show the car's
@@ -1081,12 +1122,23 @@ func _build_mirrors() -> void:
 	# angled toward the driver. Note: at standard h65 the physical mirrors sit
 	# mostly outside the frame (as in a real car on a small screen), so the HUD
 	# mirrors remain as a toggleable aid (M: physical / physical+HUD / off).
-	_make_mirror(layer, Rect2(470, 8, 340, 98), local_pos(0, 1.50, 1.95), Vector3(0, -0.08, 1), 50.0,
-		local_pos(0, 1.48, 2.04), Vector2(0.24, 0.07), 0.0)
-	_make_mirror(layer, Rect2(12, 374, 250, 160), local_pos(-0.90, 1.14, 2.23), Vector3(-0.45, -0.12, 1), 60.0,
-		local_pos(-0.90, 1.14, 2.19), Vector2(0.17, 0.11), 28.0)
-	_make_mirror(layer, Rect2(1018, 374, 250, 160), local_pos(0.90, 1.14, 2.23), Vector3(0.45, -0.12, 1), 60.0,
-		local_pos(0.90, 1.14, 2.19), Vector2(0.17, 0.11), -28.0)
+	# Camera FOV = the real mirror's field of view, NOT a wide camera squeezed
+	# into a small rect (that made objects ~5-7x too small angularly).
+	# Interior flat mirror: field ~ angle subtended at the eye, ~21 deg wide;
+	# camera hFOV ~33 deg (vFOV 10 at 3.27 aspect; a little wider than the
+	# flat-mirror field so the rear window + road behind both fit).
+	# Door mirrors are convex: field wider than their angular size,
+	# ~40 deg hFOV estimated (vFOV 26 at 1.59 aspect), magnification
+	# ~0.38 like a real convex door mirror.
+	# Default aim: interior centred on the rear window; door mirrors show the
+	# lane beside + rear quarter with a strip of car body at the inner edge,
+	# like a correctly adjusted real mirror. 1/2/3 + Shift+arrows adjust.
+	_make_mirror(layer, Rect2(460, 8, 360, 110), local_pos(0, 1.50, 1.95), Vector3(0, -0.09, 1), 10.0,
+		local_pos(0, 1.48, 2.04), Vector2(0.24, 0.07), 0.0, Vector2i(1024, 300))
+	_make_mirror(layer, Rect2(12, 374, 270, 170), local_pos(-0.90, 1.14, 2.23), Vector3(-0.18, -0.06, 1), 26.0,
+		local_pos(-0.90, 1.14, 2.19), Vector2(0.17, 0.11), 28.0, Vector2i(768, 484))
+	_make_mirror(layer, Rect2(998, 374, 270, 170), local_pos(0.90, 1.14, 2.23), Vector3(0.18, -0.06, 1), 26.0,
+		local_pos(0.90, 1.14, 2.19), Vector2(0.17, 0.11), -28.0, Vector2i(768, 484))
 
 func _update_mirrors() -> void:
 	for i in range(mirror_cameras.size()):
@@ -1098,8 +1150,17 @@ func _update_mirrors() -> void:
 			continue
 		var def: Dictionary = mirror_defs[i]
 		var pos: Vector3 = car_node.global_transform * (def["offset"] as Vector3)
-		var dir: Vector3 = (car_node.global_transform.basis * (def["dir"] as Vector3)).normalized()
+		# Adjustment rotates the reflected view direction (yaw about Y, pitch
+		# about the car's lateral axis); the physical quad tilts by half the
+		# angle, as a real mirror does (reflection doubles the tilt).
+		var adj := Basis(Vector3.UP, deg_to_rad(mirror_yaw_deg[i])) \
+			* Basis(Vector3.RIGHT, deg_to_rad(mirror_pitch_deg[i]))
+		var dir: Vector3 = (car_node.global_transform.basis * adj * (def["dir"] as Vector3)).normalized()
 		mirror_cameras[i].global_transform = Transform3D(Basis.looking_at(dir, Vector3.UP), pos)
+		if i < physical_mirrors.size():
+			physical_mirrors[i].rotation = Vector3(
+				deg_to_rad(mirror_pitch_deg[i] * 0.5),
+				deg_to_rad(float(def["quad_yaw"]) + mirror_yaw_deg[i] * 0.5), 0.0)
 
 # ---------------------------------------------------------------- input / frame update
 
@@ -1114,6 +1175,24 @@ func _input(event: InputEvent) -> void:
 		# stays ~70 deg for intersection glances.
 		head_yaw = clampf(head_yaw - event.relative.x * 0.0022, deg_to_rad(-165.0), deg_to_rad(165.0))
 		head_pitch = clampf(head_pitch - event.relative.y * 0.0022, deg_to_rad(-38.0), deg_to_rad(28.0))
+	if event is InputEventKey and event.pressed and event.shift_pressed \
+			and event.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN]:
+		# Mirror angle adjustment for the selected mirror (echo allowed so
+		# holding the key sweeps the angle). Shift+arrows never drive.
+		var step: float = 1.0
+		match event.keycode:
+			KEY_LEFT:
+				mirror_yaw_deg[mirror_selected] = clampf(mirror_yaw_deg[mirror_selected] + step, -15.0, 15.0)
+			KEY_RIGHT:
+				mirror_yaw_deg[mirror_selected] = clampf(mirror_yaw_deg[mirror_selected] - step, -15.0, 15.0)
+			KEY_UP:
+				mirror_pitch_deg[mirror_selected] = clampf(mirror_pitch_deg[mirror_selected] + step, -10.0, 10.0)
+			KEY_DOWN:
+				mirror_pitch_deg[mirror_selected] = clampf(mirror_pitch_deg[mirror_selected] - step, -10.0, 10.0)
+		_save_display_cfg()
+		model.last_shift_message = "%s 角度 左右%+.0f° 上下%+.0f°" % [
+			MIRROR_NAMES[mirror_selected], mirror_yaw_deg[mirror_selected], mirror_pitch_deg[mirror_selected]]
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_ESCAPE:
@@ -1142,6 +1221,24 @@ func _input(event: InputEvent) -> void:
 				mirror_mode = (mirror_mode + 1) % 3
 				mirrors_on = mirror_mode != 2
 				model.last_shift_message = "ミラー: %s" % ["車体のみ", "車体+HUD補助", "オフ"][mirror_mode]
+			KEY_1, KEY_2, KEY_3:
+				# 1=left door, 2=interior, 3=right door (spatial order).
+				mirror_selected = [1, 0, 2][event.keycode - KEY_1]
+				if mirror_mode == 2:
+					mirror_mode = 1
+					mirrors_on = true
+				_layout_hud()
+				model.last_shift_message = "%s 選択中（Shift+矢印で角度、0でリセット）" % MIRROR_NAMES[mirror_selected]
+			KEY_0:
+				mirror_yaw_deg[mirror_selected] = 0.0
+				mirror_pitch_deg[mirror_selected] = 0.0
+				_save_display_cfg()
+				model.last_shift_message = "%s 角度リセット" % MIRROR_NAMES[mirror_selected]
+			KEY_B:
+				mirror_hud_size_mode = (mirror_hud_size_mode + 1) % 3
+				_save_display_cfg()
+				_layout_hud()
+				model.last_shift_message = "HUDミラーの大きさ: %s" % MIRROR_HUD_SIZE_NAMES[mirror_hud_size_mode]
 			KEY_L:
 				auto_return_on = not auto_return_on
 				model.last_shift_message = "視線の自動復帰: %s" % ("ON" if auto_return_on else "OFF")
@@ -1204,12 +1301,13 @@ func _auto_return_step(delta: float) -> void:
 	head_pitch = move_toward(head_pitch, deg_to_rad(-11.0), delta * deg_to_rad(9.0))
 
 func _process(delta: float) -> void:
-	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP)) else 0.0
-	var brake: float = 1.0 if (Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN)) else 0.0
+	var shift_held: bool = Input.is_key_pressed(KEY_SHIFT)
+	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or (Input.is_key_pressed(KEY_UP) and not shift_held)) else 0.0
+	var brake: float = 1.0 if (Input.is_key_pressed(KEY_S) or (Input.is_key_pressed(KEY_DOWN) and not shift_held)) else 0.0
 	var steer: float = 0.0
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+	if Input.is_key_pressed(KEY_A) or (Input.is_key_pressed(KEY_LEFT) and not shift_held):
 		steer += 1.0
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+	if Input.is_key_pressed(KEY_D) or (Input.is_key_pressed(KEY_RIGHT) and not shift_held):
 		steer -= 1.0
 	model.parking_brake = Input.is_key_pressed(KEY_SPACE)
 	if drive_test:
@@ -1962,5 +2060,32 @@ func _run_self_test() -> bool:
 	if off_on > 0.0 or off_off < 5.0:
 		ok = false
 		print("FAIL: offroad detection")
+	# Mirrors: camera FOV must match the real mirror field (not a wide
+	# camera squeezed into a small rect), adjustment must move the view,
+	# and HUD size modes must order 実角 < 標準補助 < 大補助 for door mirrors.
+	var mirror_hfovs: Array[float] = []
+	for i in range(3):
+		var asp: float = mirror_rects[i].size.x / mirror_rects[i].size.y
+		mirror_hfovs.append(rad_to_deg(2.0 * atan(tan(deg_to_rad(mirror_cameras[i].fov) * 0.5) * asp)))
+	print("mirror camera hFOV: interior %.1f left %.1f right %.1f" % mirror_hfovs)
+	if mirror_hfovs[0] < 24.0 or mirror_hfovs[0] > 40.0 or mirror_hfovs[1] < 32.0 or mirror_hfovs[1] > 48.0:
+		ok = false
+		print("FAIL: mirror camera FOV not matched to real mirror field")
+	var saved_yaw: float = mirror_yaw_deg[1]
+	mirror_yaw_deg[1] = 10.0
+	_update_mirrors()
+	var dir_adj: Vector3 = -mirror_cameras[1].global_transform.basis.z
+	mirror_yaw_deg[1] = saved_yaw
+	_update_mirrors()
+	var dir_base: Vector3 = -mirror_cameras[1].global_transform.basis.z
+	var adj_angle: float = rad_to_deg(dir_base.angle_to(dir_adj))
+	print("mirror adjustment 10deg yaw moves view by %.1f deg" % adj_angle)
+	if adj_angle < 8.0 or adj_angle > 12.0:
+		ok = false
+		print("FAIL: mirror angle adjustment does not move the view")
+	if not (MIRROR_HUD_SIZE_FACTORS[0][1] < MIRROR_HUD_SIZE_FACTORS[1][1]
+			and MIRROR_HUD_SIZE_FACTORS[1][1] < MIRROR_HUD_SIZE_FACTORS[2][1]):
+		ok = false
+		print("FAIL: HUD mirror size mode ordering")
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok
