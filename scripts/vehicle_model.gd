@@ -31,6 +31,23 @@ var parking_brake: bool = false
 var last_shift_message: String = ""
 var surface_mu: float = 0.85
 var surface_wet: bool = false  # wet surfaces lose more mu with speed
+# Water depth on a wet surface (mm). The mu table's wet values are the
+# reference depth (0.5 mm, a standard friction-test film); deeper water
+# adds partial-hydroplaning lift, shallower (damp) slightly more grip.
+# Set by the map/weather layer; default = reference, so wet behaviour is
+# unchanged until something sets it.
+var water_depth_mm: float = 0.5
+# Lumped tire temperature. Starts warmed (a lesson car in use); set lower
+# for a cold start. Factor is small at mild temperatures, larger below
+# ~7 C where summer compounds stiffen (docs/physics.md).
+var tire_temp_c: float = 40.0
+var ambient_temp_c: float = 20.0
+var abs_enabled: bool = true  # false = pre-ABS car: over-demand locks wheels
+var abs_active: bool = false  # ABS cycling this step (for HUD/pedal feel)
+var wheel_locked: bool = false  # locked this step: lateral force collapses
+var last_slip_ratio: float = 0.0  # estimated longitudinal slip ratio 0..1
+var last_mu_eff: float = 0.85  # peak mu after speed/water/temp factors
+var _abs_phase_s: float = 0.0  # ABS cycle phase accumulator
 var brake_temp_c: float = 80.0  # lumped brake temperature (fade model)
 var brake_assist_active: bool = false
 var slope_grade: float = 0.0  # rise per metre along forward, + = uphill (set by map each step)
@@ -43,6 +60,8 @@ func _init(car_data: Dictionary) -> void:
 	data = car_data
 	wheelbase = float(data["dimensions_m"]["wheelbase_m"])
 	surface_mu = float(data["dynamics"]["mu_dry_asphalt"])
+	water_depth_mm = float(data["dynamics"]["water_depth_reference_mm"])
+	tire_temp_c = float(data["dynamics"]["tire_temp_warm_c"])
 
 func gear() -> String:
 	return GEARS[gear_index]
@@ -78,6 +97,77 @@ func ackermann_angles() -> Array:
 	if delta > 0.0:  # turning left: left wheel is inner
 		return [inner, outer]
 	return [-outer, -inner]
+
+## Normalized longitudinal mu vs slip ratio (1.0 at the peak).
+## Peak at 10-20% slip (wet lower, ~12%); locked (slip 1) sliding mu is
+## ~22% below peak dry and ~35% below wet in this calibration, inside the
+## literature ranges (20-30% dry, up to ~50% wet; docs/physics.md).
+## Rising branch is a saturating exponential (steep longitudinal stiffness,
+## concave to the peak); falling branch decays to the sliding ratio.
+func slip_mu_factor(slip: float) -> float:
+	var dyn: Dictionary = data["dynamics"]
+	var s_peak: float = float(dyn["slip_peak_ratio_wet" if surface_wet else "slip_peak_ratio_dry"])
+	var sliding: float = float(dyn["sliding_mu_ratio_wet" if surface_wet else "sliding_mu_ratio_dry"])
+	var s: float = clampf(slip, 0.0, 1.0)
+	if s <= s_peak:
+		var k: float = 18.0
+		return (1.0 - exp(-k * s)) / (1.0 - exp(-k * s_peak))
+	var decay: float = (1.0 - exp(-(s - s_peak) / 0.25)) / (1.0 - exp(-(1.0 - s_peak) / 0.25))
+	return 1.0 - (1.0 - sliding) * decay
+
+## Inverse of the rising branch: slip ratio at a demand/peak force ratio.
+func _slip_for_demand(ratio: float) -> float:
+	var dyn: Dictionary = data["dynamics"]
+	var s_peak: float = float(dyn["slip_peak_ratio_wet" if surface_wet else "slip_peak_ratio_dry"])
+	var k: float = 18.0
+	var arg: float = clampf(ratio, 0.0, 1.0) * (1.0 - exp(-k * s_peak))
+	return -log(maxf(1.0 - arg, 0.0001)) / k
+
+## Tire-temperature mu factor: 0.88 at -5 C, 0.94 at 5 C, 0.985 at 20 C,
+## 1.0 from warm (40 C) to 80 C, back to 0.94 at 120 C (overheated).
+## Passenger tires operate ~40-60 C after 5-15 min; the mild-temperature
+## effect is deliberately small because the evidence for a large one on
+## all-season/summer tires above ~10 C is weak (docs/physics.md).
+func tire_temp_mu_factor(temp_c: float) -> float:
+	var pts: Array = [[-5.0, 0.88], [5.0, 0.94], [20.0, 0.985], [40.0, 1.0], [80.0, 1.0], [120.0, 0.94]]
+	if temp_c <= pts[0][0]:
+		return pts[0][1]
+	for i in range(pts.size() - 1):
+		if temp_c <= pts[i + 1][0]:
+			var f: float = (temp_c - pts[i][0]) / (pts[i + 1][0] - pts[i][0])
+			return lerpf(pts[i][1], pts[i + 1][1], f)
+	return pts[pts.size() - 1][1]
+
+## Horne/NASA dynamic-hydroplaning speed (deep water): V = 6.35*sqrt(p_kPa)
+## km/h. At the assumed 230 kPa for 185/65R15 that is ~96 km/h. It needs
+## water deeper than the tread can drain; partial lift starts well below.
+func hydroplaning_speed_kmh() -> float:
+	return 6.35 * sqrt(float(data["dynamics"]["tire_pressure_kpa"]))
+
+## Peak mu after speed, water-depth and tire-temperature factors.
+func _peak_mu() -> float:
+	var dyn: Dictionary = data["dynamics"]
+	# Tire mu falls with speed: weakly dry, more wet (water film/drainage).
+	# At 60 km/h dry -1.3%, wet -5%; 100 km/h dry -3%, wet -11% vs table.
+	var coeff: float = float(dyn["mu_speed_coeff_wet_per_m_s" if surface_wet else "mu_speed_coeff_dry_per_m_s"])
+	var mu: float = surface_mu * clampf(1.0 - coeff \
+		* maxf(absf(speed) - float(dyn["mu_speed_reference_m_s"]), 0.0), 0.8, 1.0)
+	if surface_wet:
+		var h_ref: float = float(dyn["water_depth_reference_mm"])
+		if water_depth_mm > h_ref:
+			# Partial hydroplaning: hydrodynamic lift share grows with
+			# (v/v_horne)^2 and with depth beyond what tread drains.
+			# Depth factor saturates ~3 mm (above tread groove capacity
+			# for practical purposes); mu blends toward a film floor.
+			var depth_factor: float = clampf((water_depth_mm - h_ref) / 2.5, 0.0, 1.0)
+			var v_ratio: float = absf(speed) * 3.6 / hydroplaning_speed_kmh()
+			var lift: float = clampf(v_ratio * v_ratio * depth_factor, 0.0, 0.92)
+			mu = mu * (1.0 - lift) + float(dyn["hydroplaning_mu_floor"]) * lift
+		elif water_depth_mm < h_ref:
+			# Damp rather than wet: thin film, a little grip back.
+			# Capped +12% at zero depth (still far below dry mu).
+			mu *= 1.0 + 0.12 * (h_ref - water_depth_mm) / h_ref
+	return mu * tire_temp_mu_factor(tire_temp_c)
 
 func request_shift(delta: int) -> bool:
 	var target: int = clampi(gear_index + delta, 0, GEARS.size() - 1)
@@ -197,16 +287,19 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	fz_rear = clampf(fz_rear, weight * 0.05, weight * 0.95)
 	last_front_load_n = fz_front
 	last_rear_load_n = fz_rear
+	# Load sensitivity: peak force ~ Fz^0.85 (mu ~ Fz^-0.15), the middle of
+	# the literature q=0.8-0.9 range for road tires. Load transfer therefore
+	# costs total grip, front and rear alike -- including longitudinally,
+	# via mu_long below (previously the brake circle ignored it).
 	var load_exp: float = float(dyn["tire_load_sensitivity_exponent"])
-	# Tire mu falls with speed: weakly on dry asphalt, more on wet (water
-	# film / drainage). Literature direction is consistent; magnitudes here
-	# are class estimates (docs/physics.md): at 60 km/h dry -1.3%, wet -5%;
-	# at 100 km/h dry -3%, wet -11% relative to the low-speed table value.
-	var mu_speed_factor: float = clampf(1.0 - (0.006 if surface_wet else 0.0015) \
-		* maxf(absf(speed) - 8.0, 0.0), 0.8, 1.0)
-	var mu_eff: float = surface_mu * mu_speed_factor
-	var mu_front: float = mu_eff * pow(fz_front / (weight * b / wheelbase), -load_exp)
-	var mu_rear: float = mu_eff * pow(fz_rear / (weight * a / wheelbase), -load_exp)
+	var mu_eff: float = _peak_mu()
+	last_mu_eff = mu_eff
+	var fz_front_static: float = weight * b / wheelbase
+	var fz_rear_static: float = weight * a / wheelbase
+	var mu_front: float = mu_eff * pow(fz_front / fz_front_static, -load_exp)
+	var mu_rear: float = mu_eff * pow(fz_rear / fz_rear_static, -load_exp)
+	# Load-weighted peak mu for the longitudinal friction circle.
+	var mu_long: float = (mu_front * fz_front + mu_rear * fz_rear) / weight
 
 	# Lateral tire forces (dynamic bicycle). Only meaningful rolling forward;
 	# reverse and parking use the kinematic blend below.
@@ -215,10 +308,22 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 	if speed > 0.5:
 		var alpha_front: float = steering_angle - atan2(lateral_velocity + a * yaw_rate, speed)
 		var alpha_rear: float = -atan2(lateral_velocity - b * yaw_rate, speed)
-		fy_front = clampf(float(dyn["cornering_stiffness_front_n_per_rad"]) * alpha_front,
-			-mu_front * fz_front, mu_front * fz_front)
-		fy_rear = clampf(float(dyn["cornering_stiffness_rear_n_per_rad"]) * alpha_rear,
-			-mu_rear * fz_rear, mu_rear * fz_rear)
+		# Cornering stiffness also grows sublinearly with load (~Fz^0.8):
+		# braking loads the front axle (stiffer) and unloads the rear.
+		var c_exp: float = float(dyn["cornering_stiffness_load_exponent"])
+		var c_front: float = float(dyn["cornering_stiffness_front_n_per_rad"]) \
+			* pow(fz_front / fz_front_static, c_exp)
+		var c_rear: float = float(dyn["cornering_stiffness_rear_n_per_rad"]) \
+			* pow(fz_rear / fz_rear_static, c_exp)
+		fy_front = clampf(c_front * alpha_front, -mu_front * fz_front, mu_front * fz_front)
+		fy_rear = clampf(c_rear * alpha_rear, -mu_rear * fz_rear, mu_rear * fz_rear)
+		if wheel_locked:
+			# A locked tire slides along its velocity vector and makes
+			# almost no lateral force: steering stops working. This is
+			# the main thing ABS preserves, even where it does not
+			# shorten the stop. (One-step lag from the brake branch.)
+			fy_front *= 0.15
+			fy_rear *= 0.15
 	var fy_total: float = fy_front + fy_rear
 
 	# Longitudinal force request.
@@ -244,7 +349,19 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 					fx += -dir * float(pt["engine_braking_decel_m_s2"]) * mass
 		"N":
 			pass
-	# Brakes: system capability capped by the friction circle (ABS threshold).
+	# Brakes: pedal demand vs the slip-ratio mu curve. Demand below the
+	# peak tracks the rising branch (slip grows with demand). Demand above
+	# the peak is where ABS earns its keep: it cycles pressure ~10 Hz
+	# around the peak, holding a mean efficiency of 0.93 dry / 0.90 wet of
+	# peak mu -- not the perfect 1.0 threshold this model used before, and
+	# well above locked sliding mu (0.78 / 0.65 of peak). That ordering
+	# matches measured ABS-vs-locked studies (mu +13% dry, +30% wet).
+	# On dry asphalt the 7.5 m/s2 demand cap sits below peak mu*g, so ABS
+	# rarely triggers there in this car; on wet/low-mu surfaces it does.
+	# ABS cuts out at walking speed (real systems release below ~5 km/h),
+	# blending to sliding mu for the final metre.
+	abs_active = false
+	wheel_locked = false
 	if brake_pressure > 0.005 or parking_brake:
 		var pedal: float = maxf(brake_pressure, 1.0 if parking_brake else 0.0)
 		# Low-speed taper: a real driver eases pressure as the car comes to
@@ -252,18 +369,48 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		# Only for moderate pedal; a deep/emergency press keeps full force.
 		if pedal < 0.85 and absf(speed) < 1.5:
 			pedal *= lerpf(0.35, 1.0, clampf(absf(speed) / 1.5, 0.0, 1.0))
-		var circle: float = sqrt(maxf(pow(mu_eff * weight, 2.0) - fy_total * fy_total, 0.0))
+		var circle: float = sqrt(maxf(pow(mu_long * weight, 2.0) - fy_total * fy_total, 0.0))
 		# Thermal fade: lumped temperature, effectiveness 1.0 up to 250 C
 		# falling to 0.75 at 450 C (pad fade range; estimates, physics.md).
 		# One 40 km/h stop adds ~35 C, so practice driving stays cold;
 		# repeated high-speed stops accumulate.
-		var fade: float = clampf(1.0 - 0.25 * clampf((brake_temp_c - 250.0) / 200.0, 0.0, 1.0), 0.75, 1.0)
-		var brake_fx: float = minf(float(pt["max_brake_decel_m_s2"]) * fade * pedal * mass, circle)
+		var fade_min: float = float(pt["brake_fade_min_effectiveness"])
+		var fade: float = clampf(1.0 - (1.0 - fade_min) * clampf(
+			(brake_temp_c - float(pt["brake_fade_start_c"]))
+			/ (float(pt["brake_fade_full_c"]) - float(pt["brake_fade_start_c"])), 0.0, 1.0),
+			fade_min, 1.0)
+		var demand_fx: float = float(pt["max_brake_decel_m_s2"]) * fade * pedal * mass
+		var brake_fx: float
+		if parking_brake or circle <= 0.0 or demand_fx <= circle:
+			brake_fx = minf(demand_fx, circle)
+			last_slip_ratio = _slip_for_demand(demand_fx / circle) if circle > 0.0 else 0.0
+		else:
+			var sliding: float = float(dyn["sliding_mu_ratio_wet" if surface_wet else "sliding_mu_ratio_dry"])
+			if abs_enabled:
+				var eff_mean: float = float(dyn["abs_efficiency_wet" if surface_wet else "abs_efficiency_dry"])
+				_abs_phase_s += delta
+				var cycle: float = sin(TAU * float(dyn["abs_cycle_frequency_hz"]) * _abs_phase_s)
+				var eff: float = eff_mean + float(dyn["abs_cycle_amplitude"]) * cycle
+				# Low-speed cutout: blend ABS efficiency to sliding mu.
+				var cutout: float = smoothstep(float(dyn["abs_cutout_low_m_s"]),
+					float(dyn["abs_cutout_high_m_s"]), absf(speed))
+				eff = lerpf(sliding, eff, cutout)
+				abs_active = cutout > 0.5
+				brake_fx = circle * eff
+				var s_peak: float = float(dyn["slip_peak_ratio_wet" if surface_wet else "slip_peak_ratio_dry"])
+				last_slip_ratio = s_peak * (1.0 + 0.35 * cycle * cutout) \
+					+ (1.0 - cutout) * (1.0 - s_peak)
+			else:
+				wheel_locked = absf(speed) > 0.5
+				brake_fx = circle * sliding
+				last_slip_ratio = 1.0 if wheel_locked else _slip_for_demand(1.0)
 		brake_temp_c += brake_fx * absf(speed) * delta / float(pt["brake_thermal_capacity_j_per_k"])
 		if absf(speed) > 0.001:
 			fx += -signf(speed) * brake_fx
 		# At standstill the static-hold branch below cancels slope/creep;
 		# do not zero the whole force here or creep can never start.
+	else:
+		last_slip_ratio = 0.0
 	# Slope gravity: a = -g*sin(atan(grade)) along forward. On the school
 	# slope (gentle 7% / steep 11%) this is 0.68 / 1.07 m/s2, so in N the car
 	# rolls back, D creep (torque cap ~0.85 m/s2) holds the gentle slope but
@@ -279,13 +426,20 @@ func step(delta: float, throttle_input: float, brake_input: float, steer_input: 
 		fx += slope_fx
 	# Brake cooling toward ambient (slow; tau ~5 min).
 	brake_temp_c += (30.0 - brake_temp_c) * (1.0 - exp(-delta / 300.0))
+	# Tire warm-up: rolling flexing heats toward a speed-dependent
+	# equilibrium (ambient + up to ~32 C at highway speed, i.e. the
+	# 40-60 C operating range), tau ~4 min moving, ~20 min cooling parked.
+	# 5-15 min to full grip from cold is the literature ballpark.
+	var tire_eq: float = ambient_temp_c + clampf(absf(speed) * 1.1, 0.0, 32.0)
+	var tire_tau: float = 240.0 if absf(speed) > 0.5 else 1200.0
+	tire_temp_c += (tire_eq - tire_temp_c) * (1.0 - exp(-delta / tire_tau))
 	# Rolling resistance + aerodynamic drag (never reverse the car alone).
 	if absf(speed) > 0.01:
 		var rr: float = float(dyn["rolling_resistance_coeff"]) * weight
 		var aero: float = 0.5 * float(dyn["air_density_kg_m3"]) * float(dyn["drag_area_m2"]) * speed * absf(speed)
 		fx += -signf(speed) * rr - aero
 	# Friction circle for the total longitudinal force as well.
-	var fx_limit: float = sqrt(maxf(pow(mu_eff * weight, 2.0) - fy_total * fy_total, 0.0))
+	var fx_limit: float = sqrt(maxf(pow(mu_long * weight, 2.0) - fy_total * fy_total, 0.0))
 	fx = clampf(fx, -fx_limit, fx_limit)
 
 	var accel_x: float = fx / mass
@@ -345,3 +499,10 @@ func reset() -> void:
 	slope_grade = 0.0
 	brake_temp_c = 80.0
 	brake_assist_active = false
+	water_depth_mm = float(data["dynamics"]["water_depth_reference_mm"])
+	tire_temp_c = float(data["dynamics"]["tire_temp_warm_c"])
+	abs_enabled = true
+	abs_active = false
+	wheel_locked = false
+	last_slip_ratio = 0.0
+	_abs_phase_s = 0.0

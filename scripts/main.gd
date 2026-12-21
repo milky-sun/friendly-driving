@@ -43,6 +43,7 @@ var blink_time: float = 0.0
 var assist_corners: bool = false
 var assist_path: bool = false
 var overhead_view: bool = false
+var iso_view: bool = false  # QA: exterior iso camera (--iso)
 var mirror_mode: int = 1  # M cycles: 0=physical mirrors only, 1=physical+HUD aid, 2=off
 # Mirror angle adjustment (1/2/3 select left/interior/right, Shift+arrows
 # adjust, 0 resets selected). Offsets in degrees, persisted. Index order
@@ -185,8 +186,9 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--screenshot="):
 			screenshot_path = arg.trim_prefix("--screenshot=")
-	if "--overhead" in OS.get_cmdline_user_args():
+	if "--overhead" in OS.get_cmdline_user_args() or "--iso" in OS.get_cmdline_user_args():
 		overhead_view = true
+		iso_view = "--iso" in OS.get_cmdline_user_args()
 		overhead_camera.current = true
 		driver_camera.current = false
 	if "--assists" in OS.get_cmdline_user_args():
@@ -529,6 +531,7 @@ func _build_car() -> Node3D:
 	var chrome := mat(Color(0.75, 0.78, 0.82), 0.35)
 	var carpet := mat(Color(0.17, 0.19, 0.25), 1.0)
 	var body_light := mat(Color(0.2, 0.33, 0.52), 0.35)
+	var cabin_paint := mat(Color(0.16, 0.28, 0.45), 0.35)  # roof/mirror housings: kept when GLB lower body attaches
 	var body_seam := mat(Color(0.13, 0.24, 0.4), 0.6)
 	var mats := {"fabric": seat_mat, "insert": seat_insert, "bolster": seat_bolster,
 		"accent": accent, "chrome": chrome, "dark": dark, "interior": interior,
@@ -597,7 +600,7 @@ func _build_car() -> Node3D:
 	var roof_centre: float = (roof_front + cabin_rear) * 0.5
 	var cabin_len: float = cabin_front - cabin_rear
 	var cabin_centre: float = (cabin_front + cabin_rear) * 0.5
-	box(car, local_pos(0, height - 0.04, roof_centre), Vector3(width * 0.94, 0.08, roof_len), body_mat)
+	box(car, local_pos(0, height - 0.04, roof_centre), Vector3(width * 0.94, 0.08, roof_len), cabin_paint)
 	# Headliner + windshield header: the band you see above the glass when you look up/forward.
 	box(car, local_pos(0, height - 0.1, roof_centre), Vector3(width * 0.9, 0.04, roof_len * 0.96), trim)
 	box(car, local_pos(0, 1.59, 2.04), Vector3(width * 0.92, 0.12, 0.09),
@@ -806,9 +809,10 @@ func _build_car() -> Node3D:
 	for side in [-1.0, 1.0]:
 		# Door-panel mounted (MXP10), centre +-0.90 (overall width incl.
 		# mirrors ~2.00 m, official), fwd 2.05 so it clears the A-pillar.
-		box(car, local_pos(side * 0.90, 1.14, 2.18), Vector3(0.2, 0.13, 0.06), body_mat)
-		box(car, local_pos(side * 0.83, 1.08, 2.14), Vector3(0.12, 0.05, 0.05), body_mat)  # stalk
+		box(car, local_pos(side * 0.90, 1.14, 2.18), Vector3(0.2, 0.13, 0.06), cabin_paint)
+		box(car, local_pos(side * 0.83, 1.08, 2.14), Vector3(0.12, 0.05, 0.05), cabin_paint)  # stalk
 	# Lamps: indicators (front/rear, both sides), brake lamps, headlamps.
+	var box_lamps: Array = []  # hidden when the GLB exterior is attached
 	for side in [-1.0, 1.0]:
 		var key: String = "left" if side < 0.0 else "right"
 		# Note: car's left is x negative in data coordinates (x = right).
@@ -817,8 +821,9 @@ func _build_car() -> Node3D:
 		var rear_lamp := box(car, local_pos(side * (width * 0.5 - 0.14), 0.92, -rear_over + 0.02),
 			Vector3(0.24, 0.1, 0.04), unshaded(Color(0.45, 0.25, 0.05)))
 		indicator_lamps[key] = [front_lamp, rear_lamp]
-		box(car, local_pos(side * (width * 0.5 - 0.32), 0.72, front_bumper - 0.02),
+		var head_box := box(car, local_pos(side * (width * 0.5 - 0.32), 0.72, front_bumper - 0.02),
 			Vector3(0.3, 0.12, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
+		box_lamps.append(head_box)
 		var brake := box(car, local_pos(side * (width * 0.5 - 0.38), 0.92, -rear_over + 0.02),
 			Vector3(0.26, 0.11, 0.04), unshaded(Color(0.4, 0.05, 0.05)))
 		brake_lamps.append(brake)
@@ -834,10 +839,92 @@ func _build_car() -> Node3D:
 			pivot.add_child(spinner)
 			cylinder(spinner, Vector3.ZERO, tire_r, tire_w, wheel_mat, Vector3(0, 0, PI * 0.5))
 			cylinder(spinner, Vector3(side * tire_w * 0.51, 0, 0), tire_r * 0.55, 0.02, hub_mat, Vector3(0, 0, PI * 0.5))
+			for k in range(5):  # spokes, so spin/steer reads from outside
+				box(spinner, Vector3(side * tire_w * 0.56, 0, 0),
+					Vector3(0.02, tire_r * 1.02, 0.05), hub_mat,
+					Vector3(deg_to_rad(float(k) * 72.0), 0, 0))
 			wheel_spinners.append(spinner)
 			if axle_fwd > 0.0:
 				front_wheel_pivots.append(pivot)
+	_attach_sculta_exterior(car, [body_mat, body_light, body_seam], box_lamps)
 	return car
+
+# Sculta GLB (assets/sienta_class.glb, source assets/sienta_class.sculta
+# via assets/gen_sienta_class.py) as the exterior visual layer. The GLB
+# is in sim data coordinates (origin = rear-axle centre at ground,
+# x = metres forward, y = up, z = right), so the only transform is the
+# axis conversion to Godot local (x = right, y = up, z = -forward):
+# rotate +90 deg about Y. No scale/offset: body 4.26 x 1.695 x 1.695 m.
+# Only the GLB lower body + grille/lamps/door detail are shown
+# (prototype finding: GLB upper body is worse than the sim's calibrated
+# cabin; GLB dash too high). The cabin opening is cut into the body
+# loft in Sculta, so no deck buries the interior; sim cabin, A-pillars,
+# mirror housings/quads, cluster, steering wheel and
+# steering/spinning wheels stay functional and unblocked from the eye
+# point. Indicator/brake lamp logic is re-pointed at the GLB lamp
+# nodes. Box lower-body/hood meshes (identified by material) are
+# hidden; cabin paint (roof/mirror housings) uses a separate material
+# instance so it survives. --no-glb keeps the old box car.
+func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array) -> void:
+	if "--no-glb" in OS.get_cmdline_user_args():
+		return
+	var ps: PackedScene = load("res://assets/sienta_class.glb")
+	if ps == null:
+		push_warning("sienta_class.glb failed to load; keeping box body")
+		return
+	var glb: Node3D = ps.instantiate()
+	glb.name = "ScultaSienta"
+	glb.rotation_degrees.y = 90.0
+	car.add_child(glb)
+	# Lower body + grille/lamps/door detail only (prototype finding):
+	# GLB glass/roof/pillars/mirrors/dash/seats/steering/wheels hidden,
+	# sim cabin/A-pillars/mirror housings+quads/cluster kept.
+	var hide: Array[String] = ["dash", "seatDriver", "seatDriverBack",
+		"seatPass", "seatPassBack", "wheel_steer", "glass", "roof",
+		"railL", "railR", "pillarAL", "pillarAR", "pillarBL", "pillarBR",
+		"pillarCL", "pillarCR", "mirrorL", "mirrorR", "mirrorStalkL",
+		"mirrorStalkR", "mirrorBaseL", "mirrorBaseR"]
+	for i in range(4):
+		hide.append_array(["wheel%d" % i, "rim%d" % i, "hub%d" % i])
+		for k in range(5):
+			hide.append("spoke%d_%d" % [i, k])
+	for child in glb.get_children():
+		if child.name in hide and child is Node3D:
+			(child as Node3D).visible = false
+	# Functional lamps now live on the GLB (left = +y in Sculta source,
+	# which the exporter maps to the car's left). _update_lamps() drives
+	# these via material_override exactly as it did the box lamps.
+	var ind_l := glb.get_node_or_null("indicatorFL")
+	var ind_r := glb.get_node_or_null("indicatorFR")
+	var ind_rl := glb.get_node_or_null("indicatorRL")
+	var ind_rr := glb.get_node_or_null("indicatorRR")
+	var brk_l := glb.get_node_or_null("brakeL")
+	var brk_r := glb.get_node_or_null("brakeR")
+	for old in box_lamps:
+		(old as Node3D).visible = false
+	if ind_l != null and ind_r != null and brk_l != null and brk_r != null:
+		for key in indicator_lamps.keys():
+			for old in indicator_lamps[key]:
+				(old as Node3D).visible = false
+		for old in brake_lamps:
+			(old as Node3D).visible = false
+		indicator_lamps["left"] = [ind_l, ind_rl]
+		indicator_lamps["right"] = [ind_r, ind_rr]
+		brake_lamps = [brk_l, brk_r]
+	# Hide the box-body exterior (not the GLB, added after this scan's
+	# targets were built; GLB meshes use imported materials, never the
+	# sim's exterior_mats, so a plain recursive scan is safe).
+	var stack: Array[Node] = [car]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for c in n.get_children():
+			stack.append(c)
+		if n is MeshInstance3D:
+			var mi := n as MeshInstance3D
+			if mi.mesh != null and mi.mesh.get_surface_count() > 0 \
+					and mi.mesh.surface_get_material(0) in exterior_mats:
+				mi.visible = false
+	print("Sculta exterior attached: ", glb.get_child_count(), " GLB parts")
 
 func _build_cameras() -> void:
 	driver_camera = Camera3D.new()
@@ -1486,7 +1573,12 @@ func _update_camera() -> void:
 	var look_dir: Vector3 = (car_node.global_transform.basis * head_basis * Vector3(0, 0, -1)).normalized()
 	var up: Vector3 = (car_node.global_transform.basis * head_basis * Vector3.UP).normalized()
 	driver_camera.global_transform = Transform3D(Basis.looking_at(look_dir, up), eye_world)
-	if overhead_view:
+	if overhead_view and iso_view:
+		var cam_pos: Vector3 = car_node.global_transform * Vector3(5.6, 3.2, -6.4)
+		var target: Vector3 = car_node.global_transform * Vector3(0, 0.6, -1.45)
+		overhead_camera.global_transform = Transform3D(
+			Basis.looking_at((target - cam_pos).normalized(), Vector3.UP), cam_pos)
+	elif overhead_view:
 		var centre: Vector3 = car_node.global_transform * local_pos(0, 0, 1.45)
 		overhead_camera.global_transform = Transform3D(
 			Basis.looking_at(Vector3.DOWN, Vector3(0, 0, -1)), centre + Vector3(0, overhead_height, 0))
@@ -1618,13 +1710,35 @@ var drive_route: Array = [
 	{"p": Vector2(72.5, -6), "v": 10.0},
 	{"p": Vector2(75, -2.5), "v": 9.0},
 	{"p": Vector2(80, -1.75), "v": 10.0},
-	{"p": Vector2(86, -1.75), "v": 8.0},
-	{"p": Vector2(89.5, -1), "v": 6.0, "lock": -1.0},
-	{"p": Vector2(91.5, 5), "v": 6.0, "lock": -1.0},
-	{"p": Vector2(91.5, 12), "v": 7.0, "shot": "07-parking-entry"},
+	# New town district: east road north, shopping street east (parked cars),
+	# vertical street south, residential street west, back to parking.
+	# Corner apexes use full lock (like the crank): the follower's torque
+	# feedback saturates ~22 deg, not enough for 5.5 m street corners.
+	{"p": Vector2(100, -1.6), "v": 18.0},
+	{"p": Vector2(108, -2), "v": 7.0, "tight": true},
+	{"p": Vector2(110.5, -6), "v": 4.0, "lock": 1.0},
+	{"p": Vector2(110.8, -12), "v": 10.0},
+	{"p": Vector2(111.5, -19.3), "v": 6.0, "tight": true},
+	{"p": Vector2(114.5, -18.8), "v": 4.0, "lock": -1.0, "shot": "07-shopping-street"},
+	{"p": Vector2(124, -18.8), "v": 12.0},
+	{"p": Vector2(132.5, -18.8), "v": 7.0, "tight": true},
+	{"p": Vector2(135.5, -15.8), "v": 4.0, "lock": -1.0},
+	{"p": Vector2(135.5, -6), "v": 12.0, "shot": "08-residential"},
+	{"p": Vector2(135.5, 11.4), "v": 7.0, "tight": true},
+	{"p": Vector2(132.5, 14.4), "v": 4.0, "lock": -1.0},
+	{"p": Vector2(122, 14.4), "v": 12.0},
+	{"p": Vector2(113.5, 14.4), "v": 7.0, "tight": true},
+	{"p": Vector2(110.5, 11.4), "v": 4.0, "lock": -1.0},
+	{"p": Vector2(110.5, 3.5), "v": 9.0, "tight": true},
+	{"p": Vector2(107.5, 3.5), "v": 4.0, "lock": 1.0},
+	{"p": Vector2(100, 1.6), "v": 12.0},
+	{"p": Vector2(94, 1.2), "v": 9.0},
+	{"p": Vector2(91.8, 2.5), "v": 6.0},
+	{"p": Vector2(90.8, 6), "v": 6.0},
+	{"p": Vector2(91.5, 12), "v": 7.0, "shot": "09-parking-entry"},
 	{"p": Vector2(92, 17), "v": 6.0},
 	{"p": Vector2(93.5, 19.5), "v": 5.0},
-	{"p": Vector2(94.4, 20.25), "v": 4.0, "stop": 1.5, "stop_r": 0.7, "shot": "08-parked"},
+	{"p": Vector2(94.4, 20.25), "v": 4.0, "stop": 1.5, "stop_r": 0.7, "shot": "10-parked"},
 ]
 var drive_wp_index: int = 0
 var drive_stop_timer: float = 0.0
@@ -1732,7 +1846,7 @@ func _drive_inputs(dt: float) -> Dictionary:
 				_drive_setup_pose(Vector3(-127, 0, 44), -90.0)  # S-curve entry, heading east
 				drive_wp_index = 0
 				_next_drive_phase()
-			if drive_phase_time > 240.0:
+			if drive_phase_time > 360.0:
 				print("DRIVE route timeout at waypoint ", drive_wp_index)
 				_finish_drive_test()
 		2:  # S-curve through to the arterial.

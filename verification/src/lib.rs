@@ -39,6 +39,31 @@ pub struct CarData {
     pub steering_damping: f64,
     pub creep_accel_m_s2: f64,
     pub aligning_stiffness_high: f64,
+    // Tire/brake refinement (2026-12-21), mirrored in vehicle_model.gd.
+    pub drag_area_m2: f64,
+    pub air_density_kg_m3: f64,
+    pub tire_load_sensitivity_exponent: f64,
+    pub slip_peak_ratio_dry: f64,
+    pub slip_peak_ratio_wet: f64,
+    pub sliding_mu_ratio_dry: f64,
+    pub sliding_mu_ratio_wet: f64,
+    pub abs_efficiency_dry: f64,
+    pub abs_efficiency_wet: f64,
+    pub abs_cycle_frequency_hz: f64,
+    pub abs_cycle_amplitude: f64,
+    pub abs_cutout_low_m_s: f64,
+    pub abs_cutout_high_m_s: f64,
+    pub mu_speed_reference_m_s: f64,
+    pub mu_speed_coeff_dry_per_m_s: f64,
+    pub mu_speed_coeff_wet_per_m_s: f64,
+    pub tire_pressure_kpa: f64,
+    pub water_depth_reference_mm: f64,
+    pub hydroplaning_mu_floor: f64,
+    pub brake_pressure_lag_tau_s: f64,
+    pub brake_fade_start_c: f64,
+    pub brake_fade_full_c: f64,
+    pub brake_fade_min_effectiveness: f64,
+    pub brake_thermal_capacity_j_per_k: f64,
 }
 
 pub const G: f64 = 9.80665;
@@ -95,6 +120,30 @@ impl CarData {
             steering_damping: json_number(&text, "damping_nm_s_per_rad"),
             creep_accel_m_s2: json_number(&text, "creep_accel_m_s2"),
             aligning_stiffness_high: json_number(&text, "aligning_stiffness_high_speed_nm_per_rad"),
+            drag_area_m2: json_number(&text, "drag_area_m2"),
+            air_density_kg_m3: json_number(&text, "air_density_kg_m3"),
+            tire_load_sensitivity_exponent: json_number(&text, "tire_load_sensitivity_exponent"),
+            slip_peak_ratio_dry: json_number(&text, "slip_peak_ratio_dry"),
+            slip_peak_ratio_wet: json_number(&text, "slip_peak_ratio_wet"),
+            sliding_mu_ratio_dry: json_number(&text, "sliding_mu_ratio_dry"),
+            sliding_mu_ratio_wet: json_number(&text, "sliding_mu_ratio_wet"),
+            abs_efficiency_dry: json_number(&text, "abs_efficiency_dry"),
+            abs_efficiency_wet: json_number(&text, "abs_efficiency_wet"),
+            abs_cycle_frequency_hz: json_number(&text, "abs_cycle_frequency_hz"),
+            abs_cycle_amplitude: json_number(&text, "abs_cycle_amplitude"),
+            abs_cutout_low_m_s: json_number(&text, "abs_cutout_low_m_s"),
+            abs_cutout_high_m_s: json_number(&text, "abs_cutout_high_m_s"),
+            mu_speed_reference_m_s: json_number(&text, "mu_speed_reference_m_s"),
+            mu_speed_coeff_dry_per_m_s: json_number(&text, "mu_speed_coeff_dry_per_m_s"),
+            mu_speed_coeff_wet_per_m_s: json_number(&text, "mu_speed_coeff_wet_per_m_s"),
+            tire_pressure_kpa: json_number(&text, "tire_pressure_kpa"),
+            water_depth_reference_mm: json_number(&text, "water_depth_reference_mm"),
+            hydroplaning_mu_floor: json_number(&text, "hydroplaning_mu_floor"),
+            brake_pressure_lag_tau_s: json_number(&text, "brake_pressure_lag_tau_s"),
+            brake_fade_start_c: json_number(&text, "brake_fade_start_c"),
+            brake_fade_full_c: json_number(&text, "brake_fade_full_c"),
+            brake_fade_min_effectiveness: json_number(&text, "brake_fade_min_effectiveness"),
+            brake_thermal_capacity_j_per_k: json_number(&text, "brake_thermal_capacity_j_per_k"),
         }
     }
 
@@ -198,6 +247,158 @@ impl CarData {
     /// gentle slope, rolls back on the steep one.
     pub fn slope_gravity_accel(&self, grade: f64) -> f64 {
         G * grade / (1.0 + grade * grade).sqrt()
+    }
+
+    /// Normalized longitudinal mu vs slip ratio (1.0 at the peak).
+    /// Mirror of VehicleModel.slip_mu_factor: peak 0.15 dry / 0.12 wet,
+    /// locked sliding 0.78 / 0.65 of peak.
+    pub fn slip_mu_factor(&self, slip: f64, wet: bool) -> f64 {
+        let s_peak = if wet { self.slip_peak_ratio_wet } else { self.slip_peak_ratio_dry };
+        let sliding = if wet { self.sliding_mu_ratio_wet } else { self.sliding_mu_ratio_dry };
+        let s = slip.clamp(0.0, 1.0);
+        if s <= s_peak {
+            let k = 18.0;
+            (1.0 - (-k * s).exp()) / (1.0 - (-k * s_peak).exp())
+        } else {
+            let decay = (1.0 - (-(s - s_peak) / 0.25).exp())
+                / (1.0 - (-(1.0 - s_peak) / 0.25).exp());
+            1.0 - (1.0 - sliding) * decay
+        }
+    }
+
+    /// Tire-temperature mu factor (mirror of VehicleModel): 0.88 at -5 C,
+    /// 0.94 at 5 C, 0.985 at 20 C, 1.0 at 40-80 C, 0.94 at 120 C.
+    pub fn tire_temp_mu_factor(&self, temp_c: f64) -> f64 {
+        let pts = [(-5.0, 0.88), (5.0, 0.94), (20.0, 0.985), (40.0, 1.0), (80.0, 1.0), (120.0, 0.94)];
+        if temp_c <= pts[0].0 {
+            return pts[0].1;
+        }
+        for i in 0..pts.len() - 1 {
+            if temp_c <= pts[i + 1].0 {
+                let f = (temp_c - pts[i].0) / (pts[i + 1].0 - pts[i].0);
+                return pts[i].1 + (pts[i + 1].1 - pts[i].1) * f;
+            }
+        }
+        pts[pts.len() - 1].1
+    }
+
+    /// Horne/NASA dynamic-hydroplaning speed, deep water: 6.35*sqrt(p_kPa).
+    pub fn hydroplaning_speed_kmh(&self) -> f64 {
+        6.35 * self.tire_pressure_kpa.sqrt()
+    }
+
+    /// Peak mu after speed / water-depth / tire-temperature factors.
+    /// Mirror of VehicleModel._peak_mu. `mu_table` is the surface table
+    /// value; wet table values are at the reference water depth.
+    pub fn peak_mu(&self, mu_table: f64, wet: bool, speed_m_s: f64, water_depth_mm: f64, tire_temp_c: f64) -> f64 {
+        let coeff = if wet { self.mu_speed_coeff_wet_per_m_s } else { self.mu_speed_coeff_dry_per_m_s };
+        let mut mu = mu_table
+            * (1.0 - coeff * (speed_m_s.abs() - self.mu_speed_reference_m_s).max(0.0)).clamp(0.8, 1.0);
+        if wet {
+            let h_ref = self.water_depth_reference_mm;
+            if water_depth_mm > h_ref {
+                let depth_factor = ((water_depth_mm - h_ref) / 2.5).clamp(0.0, 1.0);
+                let v_ratio = speed_m_s.abs() * 3.6 / self.hydroplaning_speed_kmh();
+                let lift = (v_ratio * v_ratio * depth_factor).clamp(0.0, 0.92);
+                mu = mu * (1.0 - lift) + self.hydroplaning_mu_floor * lift;
+            } else if water_depth_mm < h_ref {
+                mu *= 1.0 + 0.12 * (h_ref - water_depth_mm) / h_ref;
+            }
+        }
+        mu * self.tire_temp_mu_factor(tire_temp_c)
+    }
+
+    /// Load-weighted peak mu under longitudinal load transfer at a given
+    /// longitudinal accel (negative = braking). Peak force ~ Fz^(1-exp),
+    /// so transfer costs total grip: this is below the static mu.
+    pub fn load_weighted_mu(&self, mu_peak: f64, accel_m_s2: f64) -> f64 {
+        let weight = self.mass_kg * G;
+        let b = self.wheelbase_m * self.front_weight_fraction;
+        let a = self.wheelbase_m - b;
+        let fz_f = (weight * b / self.wheelbase_m
+            - self.mass_kg * accel_m_s2 * self.cg_height_m / self.wheelbase_m)
+            .clamp(weight * 0.05, weight * 0.95);
+        let fz_r = (weight * a / self.wheelbase_m
+            + self.mass_kg * accel_m_s2 * self.cg_height_m / self.wheelbase_m)
+            .clamp(weight * 0.05, weight * 0.95);
+        let e = self.tire_load_sensitivity_exponent;
+        let mu_f = mu_peak * (fz_f / (weight * b / self.wheelbase_m)).powf(-e);
+        let mu_r = mu_peak * (fz_r / (weight * a / self.wheelbase_m)).powf(-e);
+        (mu_f * fz_f + mu_r * fz_r) / weight
+    }
+
+    /// Straight-line full-brake stopping simulation mirroring the GDScript
+    /// longitudinal branch: pedal preset at full travel, pressure lag,
+    /// slip/ABS/locked logic, load-weighted mu, rolling + aero drag,
+    /// low-speed taper, dt = 1/60. `demand_cap_m_s2` is the pedal-demand
+    /// saturation (7.5 in the car); a locked-wheel comparison on dry
+    /// asphalt needs a higher cap (driver over-presses a pre-ABS car),
+    /// because 7.5 sits below dry peak mu*g and cannot lock the wheels.
+    /// Returns (distance_m, time_s).
+    pub fn stopping_sim(&self, speed_kmh: f64, wet: bool, abs_enabled: bool, demand_cap_m_s2: f64, water_depth_mm: f64, tire_temp_c: f64) -> (f64, f64) {
+        let mu_table = if wet { self.mu_wet_asphalt } else { self.mu_dry_asphalt };
+        let dt = 1.0 / 60.0;
+        let mut speed = speed_kmh / 3.6;
+        let mut dist = 0.0;
+        let mut t = 0.0;
+        let mut pressure = 0.0;
+        let mut last_accel = 0.0;
+        let mut abs_phase = 0.0;
+        let mut brake_temp_c = 80.0;
+        while speed.abs() > 0.03 && t < 30.0 {
+            pressure += (1.0 - pressure) * (1.0 - (-dt / self.brake_pressure_lag_tau_s).exp());
+            let mut pedal = pressure;
+            if pedal < 0.85 && speed.abs() < 1.5 {
+                pedal *= 0.35 + 0.65 * (speed.abs() / 1.5).clamp(0.0, 1.0);
+            }
+            let mu_peak = self.peak_mu(mu_table, wet, speed, water_depth_mm, tire_temp_c);
+            let mu_long = self.load_weighted_mu(mu_peak, last_accel);
+            let circle = mu_long * self.mass_kg * G;
+            // Brake fade (lumped temp, same constants as GDScript/JSON):
+            // a 100 km/h stop heats past the 250 C fade onset.
+            let fade_min = self.brake_fade_min_effectiveness;
+            let fade = (1.0 - (1.0 - fade_min) * ((brake_temp_c - self.brake_fade_start_c) / (self.brake_fade_full_c - self.brake_fade_start_c)).clamp(0.0, 1.0)).clamp(fade_min, 1.0);
+            let demand = demand_cap_m_s2 * fade * pedal * self.mass_kg;
+            let brake_fx = if demand <= circle {
+                demand
+            } else if abs_enabled {
+                let sliding = if wet { self.sliding_mu_ratio_wet } else { self.sliding_mu_ratio_dry };
+                let eff_mean = if wet { self.abs_efficiency_wet } else { self.abs_efficiency_dry };
+                abs_phase += dt;
+                let cycle = (std::f64::consts::TAU * self.abs_cycle_frequency_hz * abs_phase).sin();
+                let eff = eff_mean + self.abs_cycle_amplitude * cycle;
+                let x = ((speed.abs() - self.abs_cutout_low_m_s)
+                    / (self.abs_cutout_high_m_s - self.abs_cutout_low_m_s)).clamp(0.0, 1.0);
+                let cutout = x * x * (3.0 - 2.0 * x); // smoothstep
+                circle * (sliding + (eff - sliding) * cutout)
+            } else {
+                let sliding = if wet { self.sliding_mu_ratio_wet } else { self.sliding_mu_ratio_dry };
+                circle * sliding
+            };
+            brake_temp_c += brake_fx * speed.abs() * dt / self.brake_thermal_capacity_j_per_k;
+            brake_temp_c += (30.0 - brake_temp_c) * (1.0 - (-dt / 300.0).exp());
+            let mut fx = -brake_fx;
+            if speed.abs() > 0.01 {
+                fx += -self.rolling_resistance_coeff * self.mass_kg * G
+                    - 0.5 * self.air_density_kg_m3 * self.drag_area_m2 * speed * speed.abs();
+            }
+            fx = fx.clamp(-circle, circle);
+            let accel = fx / self.mass_kg;
+            if speed.abs() < accel.abs() * dt && pressure > 0.5 {
+                // GDScript zero-crossing guard (brake_pedal preset = 1):
+                // speed is zeroed and no distance is added that step.
+                t += dt;
+                break;
+            }
+            speed += accel * dt;
+            if speed < 0.0 {
+                speed = 0.0;
+            }
+            dist += speed * dt;
+            last_accel = accel;
+            t += dt;
+        }
+        (dist, t)
     }
 
     /// Does the body fit in a parking bay, and with what margin per side/end?

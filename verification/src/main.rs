@@ -25,4 +25,13 @@ fn main() {
     println!("Ackermann full lock: inner {inner:.1} deg, outer {outer:.1} deg");
     println!("load transfer 0.5g braking: {:.0} N", car.load_transfer_front_n(0.5*9.80665));
     println!("steering damping ratio: {:.2}", car.steering_damping_ratio());
+    println!("hydroplaning speed (deep water, {:.0} kPa): {:.1} km/h", car.tire_pressure_kpa, car.hydroplaning_speed_kmh());
+    // Stopping sim: preset full pedal, reference water depth, warm tires.
+    for kmh in [40.0, 60.0, 100.0] {
+        let (dry_abs, _) = car.stopping_sim(kmh, false, true, car.max_brake_decel_m_s2, 0.5, 40.0);
+        let (wet_abs, _) = car.stopping_sim(kmh, true, true, car.max_brake_decel_m_s2, 0.5, 40.0);
+        let (wet_lock, _) = car.stopping_sim(kmh, true, false, car.max_brake_decel_m_s2, 0.5, 40.0);
+        let (dry_lock, _) = car.stopping_sim(kmh, false, false, 10.5, 0.5, 40.0);
+        println!("stopping sim {kmh:.0} km/h: dry ABS {dry_abs:.2} m, dry locked(over-press) {dry_lock:.2} m, wet ABS {wet_abs:.2} m, wet locked {wet_lock:.2} m");
+    }
 }

@@ -128,3 +128,82 @@ fn slope_gravity() {
     // Parking brake / brake system capability far exceeds slope gravity.
     assert!(c.max_brake_decel_m_s2 > c.slope_gravity_accel(0.125));
 }
+
+#[test]
+fn slip_curve_and_abs() {
+    let c = car();
+    // Peak = 1.0 at the peak slip ratio, locked = sliding ratio.
+    close(c.slip_mu_factor(c.slip_peak_ratio_dry, false), 1.0, 1e-9);
+    close(c.slip_mu_factor(c.slip_peak_ratio_wet, true), 1.0, 1e-9);
+    close(c.slip_mu_factor(1.0, false), c.sliding_mu_ratio_dry, 1e-9);
+    close(c.slip_mu_factor(1.0, true), c.sliding_mu_ratio_wet, 1e-9);
+    close(c.slip_mu_factor(0.0, false), 0.0, 1e-12);
+    // Rising branch is steep: half the peak force by ~3% slip dry.
+    let half = c.slip_mu_factor(0.03, false);
+    assert!(half > 0.35 && half < 0.55, "mu factor at 3% slip {half}");
+    // ABS mean efficiency sits between sliding and perfect threshold,
+    // closer to peak; wet sliding penalty is larger than dry.
+    assert!(c.sliding_mu_ratio_dry < c.abs_efficiency_dry && c.abs_efficiency_dry < 1.0);
+    assert!(c.sliding_mu_ratio_wet < c.abs_efficiency_wet && c.abs_efficiency_wet < 1.0);
+    assert!(c.sliding_mu_ratio_wet < c.sliding_mu_ratio_dry);
+    // Load sensitivity exponent in the literature band (q = 1-exp = 0.85).
+    assert!(c.tire_load_sensitivity_exponent > 0.09 && c.tire_load_sensitivity_exponent < 0.21);
+}
+
+#[test]
+fn water_and_tire_temp() {
+    let c = car();
+    // Horne speed at 230 kPa: 6.35*sqrt(230) = 96.3 km/h.
+    close(c.hydroplaning_speed_kmh(), 96.3, 0.5);
+    // Reference depth = table wet mu at low speed, warm tire.
+    close(c.peak_mu(c.mu_wet_asphalt, true, 5.0, 0.5, 40.0), 0.45, 1e-9);
+    // Deep water at 100 km/h collapses mu toward the film floor;
+    // at 40 km/h the same depth costs much less.
+    let deep100 = c.peak_mu(c.mu_wet_asphalt, true, 100.0 / 3.6, 3.0, 40.0);
+    let deep40 = c.peak_mu(c.mu_wet_asphalt, true, 40.0 / 3.6, 3.0, 40.0);
+    assert!(deep100 < 0.15, "deep-water mu at 100 km/h {deep100}");
+    assert!(deep40 > 0.30, "deep-water mu at 40 km/h {deep40}");
+    // Damp (0.1 mm) is slightly grippier than the wet reference.
+    assert!(c.peak_mu(c.mu_wet_asphalt, true, 5.0, 0.1, 40.0) > 0.45);
+    // Tire temperature: cold < mild < warm; overheated falls again.
+    assert!(c.tire_temp_mu_factor(-5.0) < c.tire_temp_mu_factor(5.0));
+    assert!(c.tire_temp_mu_factor(5.0) < c.tire_temp_mu_factor(20.0));
+    close(c.tire_temp_mu_factor(40.0), 1.0, 1e-12);
+    assert!(c.tire_temp_mu_factor(120.0) < 1.0);
+    // Load transfer costs total grip (load sensitivity).
+    let mu_static = c.load_weighted_mu(0.85, 0.0);
+    let mu_braking = c.load_weighted_mu(0.85, -7.5);
+    close(mu_static, 0.85, 1e-9);
+    assert!(mu_braking < mu_static - 0.005, "weighted mu braking {mu_braking}");
+}
+
+#[test]
+fn stopping_sim_abs_vs_locked() {
+    let c = car();
+    // Preset full pedal, reference water depth, warm tires. These mirror
+    // the GDScript harness numbers (docs/physics.md) within a few cm.
+    for (kmh, dry_abs, wet_abs, wet_locked) in [
+        (40.0, 8.55, 15.26, 20.58),
+        (60.0, 18.84, 34.60, 46.91),
+        (100.0, 51.24, 98.13, 132.12),
+    ] {
+        let (d_dry, _) = c.stopping_sim(kmh, false, true, c.max_brake_decel_m_s2, 0.5, 40.0);
+        let (d_wet, _) = c.stopping_sim(kmh, true, true, c.max_brake_decel_m_s2, 0.5, 40.0);
+        let (d_lock, _) = c.stopping_sim(kmh, true, false, c.max_brake_decel_m_s2, 0.5, 40.0);
+        close(d_dry, dry_abs, 0.35);
+        close(d_wet, wet_abs, 0.35);
+        close(d_lock, wet_locked, 0.5);
+        // Locked wet stops ~35% longer than ABS (measured ~37%).
+        assert!(d_lock > d_wet * 1.25, "locked/ABS wet at {kmh}: {d_lock} vs {d_wet}");
+        assert!(d_wet > d_dry * 1.5);
+    }
+    // Dry locked needs over-press beyond the 7.5 demand cap (pre-ABS car,
+    // cap 10.5): sliding mu then stops longer than ABS/system-limited.
+    let (dry_abs60, _) = c.stopping_sim(60.0, false, true, c.max_brake_decel_m_s2, 0.5, 40.0);
+    let (dry_lock60, _) = c.stopping_sim(60.0, false, false, 10.5, 0.5, 40.0);
+    assert!(dry_lock60 > dry_abs60 * 1.1, "dry locked {dry_lock60} vs ABS {dry_abs60}");
+    // Deep water at 100 km/h is dramatically longer than reference depth.
+    let (deep, _) = c.stopping_sim(100.0, true, true, c.max_brake_decel_m_s2, 3.0, 40.0);
+    let (refd, _) = c.stopping_sim(100.0, true, true, c.max_brake_decel_m_s2, 0.5, 40.0);
+    assert!(deep > refd * 1.8, "deep water {deep} vs reference {refd}");
+}

@@ -615,9 +615,9 @@ func build() -> void:
 	road_material = mat(Color(0.32, 0.35, 0.38))
 	# Ground: grass everywhere, concrete apron inside the school loop,
 	# pavement base under the town.
-	box(Vector3(-10, -0.09, 0), Vector3(420, 0.1, 260), mat(Color(0.3, 0.42, 0.28)))
+	box(Vector3(15, -0.09, 0), Vector3(470, 0.1, 260), mat(Color(0.3, 0.42, 0.28)))
 	box(Vector3(-80, -0.055, 0), Vector3(108, 0.05, 148), mat(Color(0.36, 0.37, 0.34)))
-	box(Vector3(55, -0.055, 0), Vector3(140, 0.05, 118), mat(Color(0.33, 0.34, 0.31)))
+	box(Vector3(80, -0.055, 0), Vector3(190, 0.05, 118), mat(Color(0.33, 0.34, 0.31)))
 
 	# ---- road network data (centreline + width) ----
 	add_road("周回コース（北）", [Vector2(-130, -70), Vector2(-30, -70)], 8.0)
@@ -638,6 +638,18 @@ func build() -> void:
 	add_road("街の東の道", [Vector2(110, -50), Vector2(110, 50)], 6.0)
 	add_road("狭い生活道路", [Vector2(10, -50), Vector2(10, 50)], 4.0, false)
 	add_road("駐車場入口", [Vector2(90, 0), Vector2(90, 16)], 6.0, false)
+	# ---- new town district (east): shopping + residential blocks ----
+	# Widths per 道路構造令: 6.0 m = 3.0 m lanes x2 (4th-class urban),
+	# 5.5 m residential (2.75 m lanes, no centre line in reality -> dashes
+	# omitted), 4.0 m narrow (3rd-class 5th-grade carriageway).
+	add_road("街の北の道（東）", [Vector2(110, -50), Vector2(160, -50)], 6.0)
+	add_road("街の南の道（東）", [Vector2(110, 50), Vector2(160, 50)], 6.0)
+	add_road("東端通り", [Vector2(160, -50), Vector2(160, 50)], 6.0)
+	add_road("商店街", [Vector2(110, -18), Vector2(160, -18)], 5.5, false)
+	add_road("住宅街通り", [Vector2(110, 14), Vector2(160, 14)], 5.5, false)
+	add_road("住宅街の縦通り", [Vector2(135, -50), Vector2(135, 50)], 5.5, false)
+	add_road("狭い路地（横）", [Vector2(135, 32), Vector2(160, 32)], 4.0, false)
+	add_road("狭い路地（縦）", [Vector2(147.5, 14), Vector2(147.5, 50)], 4.0, false)
 
 	for road in roads:
 		_draw_road(road)
@@ -693,6 +705,14 @@ func build() -> void:
 		"town_ne": Vector2(110, -50), "town_se": Vector2(110, 50),
 		"town_n_mid": Vector2(70, -50), "town_s_mid": Vector2(70, 50),
 		"parking_in": Vector2(90, 0), "parking_lot": Vector2(90, 26),
+		"shop_w": Vector2(110, -18), "shop_mid": Vector2(135, -18),
+		"shop_e": Vector2(160, -18), "res_w": Vector2(110, 14),
+		"res_mid": Vector2(135, 14), "res_e": Vector2(160, 14),
+		"east_ne": Vector2(160, -50), "east_se": Vector2(160, 50),
+		"vert_n": Vector2(135, -50), "vert_s": Vector2(135, 50),
+		"alley_w": Vector2(135, 32), "alley_mid": Vector2(147.5, 32),
+		"alley_e": Vector2(160, 32), "alley_n": Vector2(147.5, 14),
+		"alley_s": Vector2(147.5, 50),
 	}
 	graph_nodes = node_defs
 	graph_edges = [
@@ -714,6 +734,15 @@ func build() -> void:
 		["town_se", "town_s_mid"], ["town_s_mid", "narrow_s"],
 		["town_n_mid", "signal2"], ["signal2", "town_s_mid"],
 		["parking_in", "parking_lot"],
+		["town_ne", "vert_n"], ["vert_n", "east_ne"], ["east_ne", "shop_e"],
+		["shop_e", "res_e"], ["res_e", "alley_e"], ["alley_e", "east_se"],
+		["east_se", "alley_s"], ["alley_s", "vert_s"], ["vert_s", "town_s_mid"],
+		["town_ne", "shop_w"], ["shop_w", "res_w"], ["res_w", "town_se"],
+		["shop_w", "shop_mid"], ["shop_mid", "shop_e"],
+		["res_w", "res_mid"], ["res_mid", "alley_n"], ["alley_n", "res_e"],
+		["vert_n", "shop_mid"], ["shop_mid", "res_mid"], ["res_mid", "alley_w"],
+		["alley_w", "vert_s"], ["alley_w", "alley_mid"], ["alley_mid", "alley_e"],
+		["alley_n", "alley_mid"], ["alley_mid", "alley_s"],
 	]
 
 	# ---- signals ----
@@ -826,14 +855,240 @@ func build() -> void:
 		_pole(p, 5.0, "街灯", 0.08)
 		sphere(Vector3(p.x, 5.1, p.y), 0.22, unshaded(Color(1.0, 0.95, 0.8)))
 
+	_build_new_town()
+
 	# ---- boundary hedge so the car cannot leave the world ----
 	var hedge_mat := mat(Color(0.16, 0.32, 0.18))
-	for spec in [[Vector2(-10, -80), Vector2(140, 0.6)], [Vector2(-10, 80), Vector2(140, 0.6)],
-			[Vector2(-140, 0), Vector2(0.6, 80)], [Vector2(120, 0), Vector2(0.6, 80)]]:
+	for spec in [[Vector2(15, -80), Vector2(165, 0.6)], [Vector2(15, 80), Vector2(165, 0.6)],
+			[Vector2(-140, 0), Vector2(0.6, 80)], [Vector2(172, 0), Vector2(0.6, 80)]]:
 		var c: Vector2 = spec[0]
 		var half: Vector2 = spec[1]
 		box(Vector3(c.x, 0.6, c.y), Vector3(half.x * 2.0, 1.2, half.y * 2.0), hedge_mat)
 		add_obstacle_obb(c, half, 0.0, "外周の生け垣")
+
+# ------------------------------------------------------------------ new town
+
+## Speed-limit sign: white disc, red ring, number (規制標識 最高速度, 60 cm).
+func _speed_sign(pos: Vector2, driver_heading: float, kmh: int) -> void:
+	_pole(pos, 2.4, "速度標識")
+	var holder := Node3D.new()
+	holder.position = Vector3(pos.x, 2.1, pos.y)
+	holder.rotation.y = driver_heading + PI
+	add_child(holder)
+	var disc := MeshInstance3D.new()
+	var cmesh := CylinderMesh.new()
+	cmesh.top_radius = 0.3
+	cmesh.bottom_radius = 0.3
+	cmesh.height = 0.04
+	cmesh.radial_segments = 32
+	cmesh.material = unshaded(Color(0.85, 0.05, 0.08))
+	disc.mesh = cmesh
+	disc.rotation.x = PI / 2.0
+	holder.add_child(disc)
+	var inner := MeshInstance3D.new()
+	var imesh := CylinderMesh.new()
+	imesh.top_radius = 0.23
+	imesh.bottom_radius = 0.23
+	imesh.height = 0.05
+	imesh.radial_segments = 32
+	imesh.material = unshaded(Color.WHITE)
+	inner.mesh = imesh
+	inner.rotation.x = PI / 2.0
+	holder.add_child(inner)
+	var label := Label3D.new()
+	label.text = str(kmh)
+	label.font_size = 128
+	label.pixel_size = 0.0028
+	label.modulate = Color(0.08, 0.08, 0.1)
+	label.position = Vector3(0, 0, -0.05)
+	label.rotation.y = PI
+	holder.add_child(label)
+
+## Crosswalk across a road: centre, road heading, carriageway width.
+func _crosswalk(centre: Vector2, road_heading: float, width: float) -> void:
+	var white := unshaded(Color(0.94, 0.94, 0.92))
+	var fwd := Vector2(-sin(road_heading), -cos(road_heading))
+	var left := Vector2(fwd.y, -fwd.x)
+	var n: int = int(width / 0.95)
+	for s in range(-n, n + 1):
+		var c: Vector2 = centre + left * float(s) * 0.95
+		ground_strip(c - fwd * 1.1, c + fwd * 1.1, 0.5, 0.05, white)
+
+## Utility pole （電柱） with crossarm; collidable.
+func _utility_pole(pos: Vector2) -> void:
+	cylinder(Vector3(pos.x, 4.5, pos.y), 0.16, 9.0, mat(Color(0.42, 0.4, 0.38)), Vector3.ZERO, 0.12)
+	box(Vector3(pos.x, 8.3, pos.y), Vector3(1.8, 0.12, 0.12), mat(Color(0.35, 0.33, 0.3)))
+	box(Vector3(pos.x, 7.6, pos.y), Vector3(1.4, 0.1, 0.1), mat(Color(0.35, 0.33, 0.3)))
+	add_obstacle_circle(pos, 0.22, "電柱")
+
+func _street_light(pos: Vector2, arm_dir: Vector2) -> void:
+	_pole(pos, 5.5, "街灯", 0.08)
+	var tip: Vector2 = pos + arm_dir * 1.6
+	ground_strip(pos, tip, 0.1, 5.5, mat(Color(0.35, 0.37, 0.4), 0.5))
+	sphere(Vector3(tip.x, 5.45, tip.y), 0.2, unshaded(Color(1.0, 0.95, 0.8)))
+
+## Parked car block on street (scale reference, collidable). heading = car heading.
+func _parked_car(pos: Vector2, heading: float, colour: Color) -> void:
+	var holder := Node3D.new()
+	holder.position = Vector3(pos.x, 0, pos.y)
+	holder.rotation.y = heading
+	add_child(holder)
+	var body := MeshInstance3D.new()
+	var bmesh := BoxMesh.new()
+	bmesh.size = Vector3(1.75, 0.85, 4.3)
+	bmesh.material = mat(colour, 0.4)
+	body.mesh = bmesh
+	body.position.y = 0.52
+	holder.add_child(body)
+	var cabin := MeshInstance3D.new()
+	var cmesh := BoxMesh.new()
+	cmesh.size = Vector3(1.6, 0.5, 2.1)
+	cmesh.material = mat(Color(0.15, 0.2, 0.28), 0.3)
+	cabin.mesh = cmesh
+	cabin.position = Vector3(0, 1.18, 0.2)
+	holder.add_child(cabin)
+	add_obstacle_obb(pos, Vector2(0.875, 2.15), heading, "路上駐車車両")
+
+## Shop unit facing the shopping street. side: -1 north side (front faces
+## south/+z), +1 south side. Front wall on the sidewalk back edge.
+func _shop(centre_x: float, front_z: float, side: float, colour: Color, sign: String) -> void:
+	var depth: float = 9.0
+	var cz: float = front_z + side * depth * 0.5
+	box(Vector3(centre_x, 2.6, cz), Vector3(9.6, 5.2, depth), mat(colour))
+	box(Vector3(centre_x, 5.35, cz), Vector3(10.0, 0.3, depth + 0.4), mat(Color(0.25, 0.26, 0.28)))
+	# Storefront glass + awning + sign board.
+	box(Vector3(centre_x, 1.3, front_z - side * 0.06), Vector3(8.4, 2.6, 0.12),
+		mat(Color(0.2, 0.32, 0.42), 0.25))
+	var awn := box(Vector3(centre_x, 2.85, front_z - side * 0.85), Vector3(9.0, 0.08, 1.8),
+		mat(Color(0.75, 0.3, 0.25)), Vector3(side * 0.35, 0, 0))
+	awn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	box(Vector3(centre_x, 3.9, front_z - side * 0.1), Vector3(9.0, 1.0, 0.18),
+		unshaded(Color(0.96, 0.93, 0.85)))
+	var label := Label3D.new()
+	label.text = sign
+	label.font_size = 128
+	label.pixel_size = 0.004
+	label.modulate = Color(0.15, 0.15, 0.2)
+	label.position = Vector3(centre_x, 3.9, front_z - side * 0.24)
+	if side > 0.0:
+		label.rotation.y = PI
+	add_child(label)
+	add_obstacle_obb(Vector2(centre_x, cz), Vector2(4.8, depth * 0.5), 0.0, "商店")
+
+## Detached house with pitched roof, front wall/hedge and gate gap.
+## facing: +1 front faces +z (south), -1 faces -z.
+func _house(centre: Vector2, facing: float, colour: Color, hedge: bool) -> void:
+	box(Vector3(centre.x, 2.4, centre.y), Vector3(8.0, 4.8, 7.0), mat(colour))
+	# Pitched roof: two slabs.
+	for s in [-1.0, 1.0]:
+		box(Vector3(centre.x, 5.55, centre.y + s * 1.85), Vector3(8.7, 0.14, 4.3),
+			mat(Color(0.3, 0.28, 0.3)), Vector3(s * 0.62, 0, 0))
+	var win := mat(Color(0.16, 0.22, 0.3), 0.3)
+	box(Vector3(centre.x - 2.0, 1.6, centre.y + facing * 3.53), Vector3(2.2, 1.4, 0.06), win)
+	box(Vector3(centre.x + 2.2, 1.5, centre.y + facing * 3.53), Vector3(1.1, 2.1, 0.06),
+		mat(Color(0.35, 0.25, 0.18)))
+	add_obstacle_obb(centre, Vector2(4.0, 3.5), 0.0, "住宅")
+	# Front boundary: block wall or hedge with a gate gap at x+2.2.
+	var bz: float = centre.y + facing * 5.2
+	var bmat: Material = mat(Color(0.2, 0.4, 0.22)) if hedge else mat(Color(0.55, 0.53, 0.5))
+	var bh: float = 1.1 if hedge else 1.3
+	for seg in [[centre.x - 1.9, 4.2], [centre.x + 3.5, 1.0]]:
+		box(Vector3(seg[0], bh * 0.5, bz), Vector3(seg[1], bh, 0.35), bmat)
+		add_obstacle_obb(Vector2(seg[0], bz), Vector2(seg[1] * 0.5, 0.18), 0.0,
+			"生け垣" if hedge else "ブロック塀")
+
+func _build_new_town() -> void:
+	var white := unshaded(Color(0.94, 0.94, 0.92))
+	var walk_mat := mat(Color(0.52, 0.52, 0.5))
+	# Sidewalks 2.0 m (道路構造令 art.11: >=2 m) along shopping street and
+	# the 6 m streets of the new district; raised kerb edge lines.
+	for spec in [[Vector2(110, -21.75), Vector2(160, -21.75)],
+			[Vector2(110, -14.25), Vector2(160, -14.25)],
+			[Vector2(110, -54.0), Vector2(160, -54.0)],
+			[Vector2(164.0, -50), Vector2(164.0, 50)]]:
+		ground_strip(spec[0], spec[1], 2.0, 0.09, walk_mat)
+	# Edge lines （車道外側線） on 5.5/4 m streets (no centre line: these are
+	# 生活道路， statutory 30 km/h since 2026-09 where no centre line).
+	_draw_edge_lines([Vector2(110, -18), Vector2(160, -18)], 2.68)
+	_draw_edge_lines([Vector2(110, 14), Vector2(160, 14)], 2.68)
+	_draw_edge_lines([Vector2(135, -50), Vector2(135, 50)], 2.68)
+	_draw_edge_lines([Vector2(135, 32), Vector2(160, 32)], 1.93)
+	_draw_edge_lines([Vector2(147.5, 14), Vector2(147.5, 50)], 1.93)
+	# Green belt （グリーンベルト） along the narrow alley: visual narrowing.
+	var green := mat(Color(0.25, 0.55, 0.3))
+	ground_strip(Vector2(135, 30.25), Vector2(157, 30.25), 0.5, 0.04, green)
+	ground_strip(Vector2(135, 33.75), Vector2(157, 33.75), 0.5, 0.04, green)
+
+	# No kerb fillets at the new 5.5 m intersections: a 3.5 m fillet arc
+	# protrudes into the turning swept path on narrow streets (drive-test
+	# contacts); real すみ切り here is just the rounded pavement corner.
+	# Shopping street: storefronts both sides, signs, parked cars.
+	var signs_n: Array = ["パン屋", "薬局", "本屋", "八百屋"]
+	var signs_s: Array = ["喫茶店", "花屋", "理髪店", "コンビニ"]
+	var shop_cols: Array = [Color(0.62, 0.55, 0.45), Color(0.5, 0.58, 0.62),
+		Color(0.66, 0.6, 0.5), Color(0.55, 0.5, 0.58)]
+	# Shop centres keep clear of the x=110/135/160 crossings.
+	var shop_xs: Array = [117.8, 127.4, 142.55, 152.15]
+	for i in range(4):
+		_shop(shop_xs[i], -22.75, -1.0, shop_cols[i], signs_n[i])
+		_shop(shop_xs[i], -13.25, 1.0, shop_cols[(i + 2) % 4], signs_s[i])
+	# Parked cars along the south kerb of the shopping street (leaves the
+	# north lane + part of south lane: passing practice) and residential.
+	_parked_car(Vector2(121, -15.6), -PI / 2.0, Color(0.7, 0.25, 0.2))
+	_parked_car(Vector2(144, -15.6), -PI / 2.0, Color(0.25, 0.35, 0.7))
+	_parked_car(Vector2(152, -20.4), PI / 2.0, Color(0.75, 0.75, 0.78))
+	_parked_car(Vector2(120, 16.6), -PI / 2.0, Color(0.2, 0.5, 0.3))
+	_parked_car(Vector2(132.6, 28), 0.0, Color(0.85, 0.6, 0.15))
+
+	# Residential houses: along 住宅街通り south side and 縦通り east side.
+	var house_cols: Array = [Color(0.72, 0.66, 0.58), Color(0.6, 0.64, 0.68),
+		Color(0.7, 0.6, 0.52), Color(0.64, 0.62, 0.56)]
+	var house_xs_s: Array = [118.0, 127.0, 141.0, 153.0]
+	for i in range(4):
+		_house(Vector2(house_xs_s[i], 22.5), -1.0, house_cols[i], i % 2 == 0)
+	var house_xs_n: Array = [118.0, 127.0, 142.0]
+	for i in range(3):
+		_house(Vector2(house_xs_n[i], 4.5), 1.0, house_cols[(i + 1) % 4], i % 2 == 1)
+	_house(Vector2(152.0, -40.0), -1.0, house_cols[0], false)
+	# Apartment block NW of the new district.
+	_building(Vector2(122, -38), Vector2(18, 14), 12.0, Color(0.52, 0.5, 0.46), "マンション")
+	_building(Vector2(122, 42), Vector2(16, 12), 9.0, Color(0.48, 0.54, 0.58), "建物")
+
+	# Crosswalks at shopping/residential crossings and T-junctions.
+	_crosswalk(Vector2(131, -18), -PI / 2.0, 5.5)
+	_crosswalk(Vector2(139, -18), -PI / 2.0, 5.5)
+	_crosswalk(Vector2(135, -12), 0.0, 5.5)
+	_crosswalk(Vector2(131, 14), -PI / 2.0, 5.5)
+	_crosswalk(Vector2(135, 8), 0.0, 5.5)
+	_crosswalk(Vector2(156, -18), -PI / 2.0, 5.5)
+	_crosswalk(Vector2(147.5, 20), 0.0, 4.0)
+	# Stop signs: minor-road approaches at T/cross junctions.
+	_stop_sign(Vector2(131.6, -11.5), 0.0)      # northbound 縦通り at 商店街
+	_stop_sign(Vector2(138.4, -24.5), PI)       # southbound
+	_stop_sign(Vector2(131.6, 20.5), 0.0)       # northbound at 住宅街通り
+	_stop_sign(Vector2(144.8, 17.5), 0.0)       # northbound alley at 住宅街通り
+	_stop_sign(Vector2(138.5, 29.5), -PI / 2.0) # eastbound alley
+	# Speed signs: 40 on 6 m streets, 30 in the residential/shopping area.
+	_speed_sign(Vector2(114, -46.5), -PI / 2.0, 40)
+	_speed_sign(Vector2(163.5, -30), PI, 40)
+	_speed_sign(Vector2(114, -13.8), -PI / 2.0, 30)
+	_speed_sign(Vector2(113, 17.8), -PI / 2.0, 30)
+	_speed_sign(Vector2(138.2, -44), PI, 30)
+
+	# Utility poles along streets (Japanese streetscape) + street lights.
+	for x in [114.0, 126.0, 140.0, 152.0]:
+		_utility_pole(Vector2(x, -12.6))
+		_utility_pole(Vector2(x + 6.0, 10.6))
+	for z in [-42.0, -30.0, 2.0, 24.0, 42.0]:
+		_utility_pole(Vector2(138.1, z))
+	for spec in [[Vector2(120, -23.2), Vector2(0, 1)], [Vector2(145, -12.8), Vector2(0, -1)],
+			[Vector2(120, 10.8), Vector2(0, 1)], [Vector2(150, 17.2), Vector2(0, -1)],
+			[Vector2(163.2, -18), Vector2(-1, 0)], [Vector2(163.2, 20), Vector2(-1, 0)]]:
+		_street_light(spec[0], spec[1])
+	for p in [Vector2(144, -14.25),
+			Vector2(114, 18.5), Vector2(140, 29)]:
+		_tree(p)
+
 
 func _build_crossing() -> void:
 	# Rails across the vertical arterial at z = CROSSING_Z, 1.1 m gauge,

@@ -27,7 +27,9 @@
     "mu values are typical passenger-tire ranges from literature, not a specific tire compound measurement",
     "creep_accel_m_s2 0.85: AT creep torque cap chosen so creep holds a 7% grade (0.68 m/s2) but rolls back on 11% (1.07 m/s2), as many real AT cars do",
     "brake pedal two-regime mapping: normal press two-stage travel (bite 45% at 2.2/s, deep 1.4/s, full ~0.6 s), panic stomp 6/s + BAS demand 0.95; pressure demand pedal^1.6, lag tau 0.06 s. Anchored to UN R13-H pedal-force ramp 100-200 N/s normal, NCAP 500 N in 0.15-0.25 s emergency, JNCAP 4.0 m/s2 in 0.2 s firm press; mapping itself is an estimate, not measured from a specific car",
-    "mu speed dependence (dry -0.15%/m/s above 8 m/s, wet -0.6%/m/s) and brake fade (effectiveness 1.0 to 250C, 0.75 at 450C, thermal capacity 2500 J/K): direction from literature, magnitudes class estimates"
+    "mu speed dependence (dry -0.15%/m/s above 8 m/s, wet -0.6%/m/s) and brake fade (effectiveness 1.0 to 250C, 0.75 at 450C, thermal capacity 2500 J/K): direction from literature, magnitudes class estimates",
+    "tire/brake refinement 2026-12-21: load sensitivity exponent 0.15 (Fmax~Fz^0.85; literature q 0.8-0.9), slip peak 0.15 dry/0.12 wet, sliding/peak mu 0.78 dry/0.65 wet, ABS mean efficiency 0.93 dry/0.90 wet with 10 Hz +-0.04 cycling and low-speed cutout 0.8-2.2 m/s; anchored to slip-peak 10-20% and ABS-vs-locked studies, magnitudes class estimates (docs/physics.md)",
+    "water depth: mu_wet table is at reference depth 0.5 mm; deeper water adds partial-hydroplaning lift toward Horne speed 6.35*sqrt(230 kPa)=96 km/h (deep water), mu floor 0.06; tire temperature factor 0.88 at -5C to 1.0 at >=40C, 0.94 at 120C, warm-up tau ~4 min; both honest class estimates, not measured on a Sienta"
   ],
   "eye_point_m": {
     "eye_forward_from_rear_axle_m": 1.55,
@@ -57,7 +59,10 @@
     "brake_pedal_rate_deep_per_s": 1.4,
     "brake_pedal_rate_panic_per_s": 6.0,
     "brake_assist_demand": 0.95,
-    "brake_thermal_capacity_j_per_k": 2500.0
+    "brake_thermal_capacity_j_per_k": 2500.0,
+    "brake_fade_start_c": 250.0,
+    "brake_fade_full_c": 450.0,
+    "brake_fade_min_effectiveness": 0.75
   },
   "published_values": [
     "length_m, width_m, height_m: MXP10 Sienta 4260 x 1695 x 1695 mm (2WD; E-Four height 1715), Toyota spec",
@@ -91,13 +96,31 @@
     "air_density_kg_m3": 1.225,
     "cornering_stiffness_front_n_per_rad": 65000.0,
     "cornering_stiffness_rear_n_per_rad": 55000.0,
-    "tire_load_sensitivity_exponent": 0.12,
+    "tire_load_sensitivity_exponent": 0.15,
     "driven_axle": "front",
     "mu_concrete_dry": 0.8,
     "mu_concrete_wet": 0.6,
     "mu_dirt_dry": 0.55,
     "mu_dirt_wet": 0.35,
     "mu_gravel_dry": 0.5,
-    "mu_gravel_wet": 0.35
+    "mu_gravel_wet": 0.35,
+    "cornering_stiffness_load_exponent": 0.8,
+    "slip_peak_ratio_dry": 0.15,
+    "slip_peak_ratio_wet": 0.12,
+    "sliding_mu_ratio_dry": 0.78,
+    "sliding_mu_ratio_wet": 0.65,
+    "abs_efficiency_dry": 0.93,
+    "abs_efficiency_wet": 0.9,
+    "abs_cycle_frequency_hz": 10.0,
+    "abs_cycle_amplitude": 0.04,
+    "abs_cutout_low_m_s": 0.8,
+    "abs_cutout_high_m_s": 2.2,
+    "mu_speed_reference_m_s": 8.0,
+    "mu_speed_coeff_dry_per_m_s": 0.0015,
+    "mu_speed_coeff_wet_per_m_s": 0.006,
+    "tire_pressure_kpa": 230.0,
+    "water_depth_reference_mm": 0.5,
+    "hydroplaning_mu_floor": 0.06,
+    "tire_temp_warm_c": 40.0
   }
 }

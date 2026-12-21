@@ -190,5 +190,145 @@ print(f"creep torque cap: {creep_cap:.2f} m/s2 (holds 7%, rolls back on 11%)")
 check("creep cap between slope gravities",
       1.0 if slope_accel(0.07) < creep_cap < slope_accel(0.11) else 0.0, 1.0, 0.0)
 
+# --- Tire/brake refinement (2026-12-21): slip curve, ABS vs locked,
+# water depth/hydroplaning, tire temperature. Mirror of lib.rs. ---
+def slip_mu_factor(slip, wet):
+    s_peak = dyn["slip_peak_ratio_wet" if wet else "slip_peak_ratio_dry"]
+    sliding = dyn["sliding_mu_ratio_wet" if wet else "sliding_mu_ratio_dry"]
+    s = min(max(slip, 0.0), 1.0)
+    if s <= s_peak:
+        k = 18.0
+        return (1 - math.exp(-k * s)) / (1 - math.exp(-k * s_peak))
+    decay = (1 - math.exp(-(s - s_peak) / 0.25)) / (1 - math.exp(-(1 - s_peak) / 0.25))
+    return 1 - (1 - sliding) * decay
+
+
+def tire_temp_mu_factor(temp_c):
+    pts = [(-5.0, 0.88), (5.0, 0.94), (20.0, 0.985), (40.0, 1.0), (80.0, 1.0), (120.0, 0.94)]
+    if temp_c <= pts[0][0]:
+        return pts[0][1]
+    for i in range(len(pts) - 1):
+        if temp_c <= pts[i + 1][0]:
+            f = (temp_c - pts[i][0]) / (pts[i + 1][0] - pts[i][0])
+            return pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f
+    return pts[-1][1]
+
+
+def hydroplaning_speed_kmh():
+    return 6.35 * math.sqrt(dyn["tire_pressure_kpa"])
+
+
+def peak_mu(mu_table, wet, speed, water_mm, tire_temp):
+    coeff = dyn["mu_speed_coeff_wet_per_m_s" if wet else "mu_speed_coeff_dry_per_m_s"]
+    mu = mu_table * min(max(1 - coeff * max(abs(speed) - dyn["mu_speed_reference_m_s"], 0.0), 0.8), 1.0)
+    if wet:
+        h_ref = dyn["water_depth_reference_mm"]
+        if water_mm > h_ref:
+            depth_factor = min(max((water_mm - h_ref) / 2.5, 0.0), 1.0)
+            v_ratio = abs(speed) * 3.6 / hydroplaning_speed_kmh()
+            lift = min(max(v_ratio * v_ratio * depth_factor, 0.0), 0.92)
+            mu = mu * (1 - lift) + dyn["hydroplaning_mu_floor"] * lift
+        elif water_mm < h_ref:
+            mu *= 1 + 0.12 * (h_ref - water_mm) / h_ref
+    return mu * tire_temp_mu_factor(tire_temp)
+
+
+def load_weighted_mu(mu_peak, accel):
+    weight = m * G
+    b = L * dyn["front_weight_fraction"]
+    a = L - b
+    fz_f = min(max(weight * b / L - m * accel * h / L, weight * 0.05), weight * 0.95)
+    fz_r = min(max(weight * a / L + m * accel * h / L, weight * 0.05), weight * 0.95)
+    e = dyn["tire_load_sensitivity_exponent"]
+    mu_f = mu_peak * (fz_f / (weight * b / L)) ** (-e)
+    mu_r = mu_peak * (fz_r / (weight * a / L)) ** (-e)
+    return (mu_f * fz_f + mu_r * fz_r) / weight
+
+
+def stopping_sim(kmh, wet, abs_enabled, demand_cap, water_mm=0.5, tire_temp=40.0):
+    """Preset full pedal straight-line stop; mirror of lib.rs/GDScript."""
+    pt = CAR["powertrain_at"]
+    mu_table = dyn["mu_wet_asphalt" if wet else "mu_dry_asphalt"]
+    dt = 1.0 / 60.0
+    speed = kmh / 3.6
+    dist = t = pressure = last_accel = abs_phase = 0.0
+    brake_temp = 80.0
+    while abs(speed) > 0.03 and t < 30.0:
+        pressure += (1 - pressure) * (1 - math.exp(-dt / pt["brake_pressure_lag_tau_s"]))
+        pedal = pressure
+        if pedal < 0.85 and abs(speed) < 1.5:
+            pedal *= 0.35 + 0.65 * min(max(abs(speed) / 1.5, 0.0), 1.0)
+        mu_long = load_weighted_mu(peak_mu(mu_table, wet, speed, water_mm, tire_temp), last_accel)
+        circle = mu_long * m * G
+        fade_min = pt["brake_fade_min_effectiveness"]
+        fade = min(max(1 - (1 - fade_min) * min(max(
+            (brake_temp - pt["brake_fade_start_c"])
+            / (pt["brake_fade_full_c"] - pt["brake_fade_start_c"]), 0.0), 1.0), fade_min), 1.0)
+        demand = demand_cap * fade * pedal * m
+        sliding = dyn["sliding_mu_ratio_wet" if wet else "sliding_mu_ratio_dry"]
+        if demand <= circle:
+            brake_fx = demand
+        elif abs_enabled:
+            eff_mean = dyn["abs_efficiency_wet" if wet else "abs_efficiency_dry"]
+            abs_phase += dt
+            eff = eff_mean + dyn["abs_cycle_amplitude"] * math.sin(
+                2 * math.pi * dyn["abs_cycle_frequency_hz"] * abs_phase)
+            x = min(max((abs(speed) - dyn["abs_cutout_low_m_s"])
+                        / (dyn["abs_cutout_high_m_s"] - dyn["abs_cutout_low_m_s"]), 0.0), 1.0)
+            cutout = x * x * (3 - 2 * x)
+            brake_fx = circle * (sliding + (eff - sliding) * cutout)
+        else:
+            brake_fx = circle * sliding
+        brake_temp += brake_fx * abs(speed) * dt / pt["brake_thermal_capacity_j_per_k"]
+        brake_temp += (30.0 - brake_temp) * (1 - math.exp(-dt / 300.0))
+        fx = -brake_fx
+        if abs(speed) > 0.01:
+            fx += -dyn["rolling_resistance_coeff"] * m * G \
+                - 0.5 * dyn["air_density_kg_m3"] * dyn["drag_area_m2"] * speed * abs(speed)
+        fx = min(max(fx, -circle), circle)
+        accel = fx / m
+        if abs(speed) < abs(accel) * dt and pressure > 0.5:
+            t += dt
+            break
+        speed = max(speed + accel * dt, 0.0)
+        dist += speed * dt
+        last_accel = accel
+        t += dt
+    return dist, t
+
+
+check("slip mu peak dry", slip_mu_factor(dyn["slip_peak_ratio_dry"], False), 1.0, 1e-9)
+check("slip mu locked wet", slip_mu_factor(1.0, True), dyn["sliding_mu_ratio_wet"], 1e-9)
+print(f"slip mu factor at 3% slip dry: {slip_mu_factor(0.03, False):.3f}")
+print(f"hydroplaning speed deep water: {hydroplaning_speed_kmh():.1f} km/h "
+      f"({dyn['tire_pressure_kpa']:.0f} kPa)")
+check("hydroplaning speed", hydroplaning_speed_kmh(), 96.3, 0.5)
+check("peak mu wet reference depth", peak_mu(dyn["mu_wet_asphalt"], True, 5.0, 0.5, 40.0), 0.45, 1e-9)
+deep100 = peak_mu(dyn["mu_wet_asphalt"], True, 100 / 3.6, 3.0, 40.0)
+print(f"peak mu wet 3mm water: 40 km/h {peak_mu(dyn['mu_wet_asphalt'], True, 40/3.6, 3.0, 40.0):.3f}, "
+      f"100 km/h {deep100:.3f}")
+check("deep water mu collapse 100 km/h", 1.0 if deep100 < 0.15 else 0.0, 1.0, 0.0)
+print(f"tire temp factor: -5C {tire_temp_mu_factor(-5):.3f}, 5C {tire_temp_mu_factor(5):.3f}, "
+      f"20C {tire_temp_mu_factor(20):.3f}, 40C {tire_temp_mu_factor(40):.3f}, 120C {tire_temp_mu_factor(120):.3f}")
+mu_braking = load_weighted_mu(0.85, -7.5)
+print(f"load-weighted mu dry: static {load_weighted_mu(0.85, 0.0):.4f}, "
+      f"braking 7.5 m/s2 {mu_braking:.4f}")
+check("load transfer costs grip", 1.0 if mu_braking < 0.845 else 0.0, 1.0, 0.0)
+for kmh, dry_abs, wet_abs, wet_lock in [(40, 8.55, 15.26, 20.58),
+                                        (60, 18.84, 34.60, 46.91),
+                                        (100, 51.24, 98.13, 132.12)]:
+    d_dry, _ = stopping_sim(kmh, False, True, BRAKE)
+    d_wet, _ = stopping_sim(kmh, True, True, BRAKE)
+    d_lock, _ = stopping_sim(kmh, True, False, BRAKE)
+    d_dry_lock, _ = stopping_sim(kmh, False, False, 10.5)
+    print(f"stopping sim {kmh} km/h: dry ABS {d_dry:.2f} m, dry locked(over-press) "
+          f"{d_dry_lock:.2f} m, wet ABS {d_wet:.2f} m, wet locked {d_lock:.2f} m")
+    check(f"stopping {kmh} dry ABS", d_dry, dry_abs, 0.35)
+    check(f"stopping {kmh} wet ABS", d_wet, wet_abs, 0.35)
+    check(f"stopping {kmh} wet locked", d_lock, wet_lock, 0.5)
+deep, _ = stopping_sim(100, True, True, BRAKE, water_mm=3.0)
+print(f"stopping sim 100 km/h wet 3mm water: {deep:.2f} m")
+check("deep water stopping much longer", 1.0 if deep > 150 else 0.0, 1.0, 0.0)
+
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)
