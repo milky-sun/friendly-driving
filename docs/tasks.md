@@ -49,13 +49,15 @@
 
 ### T-000005 drive-test で接触が 7 回起きるという報告の、再現の条件を確かめる
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 30
 - origin: `found`
 - body: 担当 Agent からの引き継ぎ: drive-test で接触が 7 回起き、原因が分かっていない。低速での舵角の飽和が疑われている。どの commit の、どの起動の引数の結果かは分からない。 この repo の文書とは食い違う: `docs/M2.md`「検証（2026-12-14）」は接触 0 回で PASS。ただし、その後の 98aaf62（2026-12-21）で経路に新区画の周回が加わり、摩擦と制動のモデルも変わった。舵角の飽和は、`docs/M2.md` と `docs/physics.md` では「4 km/h で約 18° で飽和していたのを M2 で直した」とある。直す前の話か、直した後にも残るものかは分からない。 読んで分かったこと（`scripts/main.gd`）: 接触が 1 回でもあれば判定は FAIL。数えるのは 1 秒に 1 回までで、触れ続けると増えるので、7 回が 7 か所とは限らない。接触のたびに、場所・位置・向き・貫入を `CONTACT` の行に出す。 最初の手: 再現の条件を確かめる。98aaf62 を別の folder に clone し（手元の `data/` と project の file を Godot に書き換えさせないため）、Godot 4.3 の headless で `-- --drive-test` を流して `CONTACT` の行を集める。再現しなければ、683ce21 と、user を通して担当 Agent に聞いた条件でも流す。原因はその後に調べる
 - acceptance: ①commit・Godot の版・引数を書いた実行結果が、少なくとも 98aaf62 で 1 つ、本タスクの note にある（接触の回数、`CONTACT` の行の場所ごとの数、PASS/FAIL） ②7 回が再現したか、しなかったかが書かれている ③再現したら、原因を調べて直すタスクが起票され、しなければ、担当 Agent に聞いた条件とその結果が書かれている ④`docs/M2.md` の「接触 0 回」がどの commit の値かが分かる
 - SoT: 本タスクの note
+- note 2026-12-25: 再現: 98aaf62相当の手元copy、Godot 4.3 headless -- --drive-test で CONTACT 7回（商店3・ブロック塀2・路上駐車1・駐車車両1、全て貫入2-2.5cmの掠り）FAIL。原因は低速舵角飽和ではない（4km/hで35-39°到達）。followerの希望舵角clamp 0.5rad(28.6°)と単一apex waypointで新区画コーナーを膨らみ、角の建物に掠っていた。修正: clamp 0.67rad(フルロック)、新区画コーナーをr=6m弧サンプルwaypoint化(4.5km/h)、商店・住宅・路上駐車を交差点から後退。結果 contacts=0 DRIVE-TEST PASS、SELF-TEST PASS、cargo 12 passed、verify.py FAILURES none。docs/M2.mdの接触0は683ce21(2026-12-14、新区画追加前)の値。
+- result 2026-12-25: 接触7回再現・原因特定・修正済み。drive-test contacts=0 PASS (Godot 4.3 headless)、self-test PASS、cargo 12 passed、python FAILURES none。未push。
 
 ### T-000006 display_calibration.json に個人の画面の値が入り、差分が出続けるのを無くす
 

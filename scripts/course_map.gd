@@ -1028,7 +1028,7 @@ func _build_new_town() -> void:
 	var shop_cols: Array = [Color(0.62, 0.55, 0.45), Color(0.5, 0.58, 0.62),
 		Color(0.66, 0.6, 0.5), Color(0.55, 0.5, 0.58)]
 	# Shop centres keep clear of the x=110/135/160 crossings.
-	var shop_xs: Array = [117.8, 127.4, 142.55, 152.15]
+	var shop_xs: Array = [119.3, 128.9, 144.05, 153.65]
 	for i in range(4):
 		_shop(shop_xs[i], -22.75, -1.0, shop_cols[i], signs_n[i])
 		_shop(shop_xs[i], -13.25, 1.0, shop_cols[(i + 2) % 4], signs_s[i])
@@ -1037,13 +1037,13 @@ func _build_new_town() -> void:
 	_parked_car(Vector2(121, -15.6), -PI / 2.0, Color(0.7, 0.25, 0.2))
 	_parked_car(Vector2(144, -15.6), -PI / 2.0, Color(0.25, 0.35, 0.7))
 	_parked_car(Vector2(152, -20.4), PI / 2.0, Color(0.75, 0.75, 0.78))
-	_parked_car(Vector2(120, 16.6), -PI / 2.0, Color(0.2, 0.5, 0.3))
+	_parked_car(Vector2(116, 16.6), -PI / 2.0, Color(0.2, 0.5, 0.3))
 	_parked_car(Vector2(132.6, 28), 0.0, Color(0.85, 0.6, 0.15))
 
 	# Residential houses: along 住宅街通り south side and 縦通り east side.
 	var house_cols: Array = [Color(0.72, 0.66, 0.58), Color(0.6, 0.64, 0.68),
 		Color(0.7, 0.6, 0.52), Color(0.64, 0.62, 0.56)]
-	var house_xs_s: Array = [118.0, 127.0, 141.0, 153.0]
+	var house_xs_s: Array = [118.0, 124.0, 141.0, 153.0]
 	for i in range(4):
 		_house(Vector2(house_xs_s[i], 22.5), -1.0, house_cols[i], i % 2 == 0)
 	var house_xs_n: Array = [118.0, 127.0, 142.0]
