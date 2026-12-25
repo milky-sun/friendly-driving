@@ -14,6 +14,7 @@ A driving simulator for a licensed driver who has hardly driven since: scenes th
 - The repo is public. Everything committed here can be read by anyone.
 - Never commit `data/display_calibration.json` as a side effect: the sim rewrites it with the values of one person's screen. Add files to git by name, not with `-A`, `.` or `commit -a`. How it will be solved: the ledger, "display_calibration".
 - Another agent works on this project from another environment and pushes directly to `origin/main`. Before starting, `git fetch` and compare; only one side at a time changes the ledger.
+- Pushing straight to `origin/main` is allowed after checking (user, 2026-12-25); no PR. Check first: `git fetch` shows nothing new on the other side, the commits to be pushed are the ones you mean, and `python3 tools/pii_gate.py scan` finds nothing. Never force.
 - Documents that existed before the template keep their language (mostly Japanese).
 - Checks: `cargo test` in `verification/`, `python3 verification/python/verify.py`; with Godot also `-- --self-test` and `-- --drive-test` (see README.md and docs/M1.md).
 
