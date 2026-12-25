@@ -1,7 +1,7 @@
 {
   "created": "2026-12-25",
   "files": {
-    ".claude/rules/work.md": "b96dad0e99262b90",
+    ".claude/rules/work.md": "9a599eb3ce1aaeee",
     ".claude/settings.json": "e6a5eebc3b429012",
     ".claude/skills/inspect-external/SKILL.md": "87b62bfcfc8715dc",
     ".claude/skills/inspect-external/scripts/find_instructions.py": "b3bc1a5cfae4c9c6",
@@ -11,17 +11,17 @@
     ".claude/skills/round-review/perspectives/code-only.md": "6ce6cc568666a61d",
     ".claude/skills/round-review/perspectives/design.md": "6dff16dbcae168a6",
     ".claude/skills/round-review/perspectives/self-consistency.md": "809bbbffecd4f637",
-    ".claude/skills/run-tasks/SKILL.md": "87deb37a9c3501c3",
+    ".claude/skills/run-tasks/SKILL.md": "26e048e3564a4d63",
     ".claude/skills/run-tasks/references/compare-plans.md": "b35e4eee93e19d2d",
-    ".claude/skills/tidy-docs/SKILL.md": "f6ebbdcc5bc9771a",
+    ".claude/skills/tidy-docs/SKILL.md": "08b7d17c36189597",
     ".claude/skills/unattended-work/SKILL.md": "847a931ccba25d60",
     ".claude/skills/unattended-work/scripts/unattended.py": "43e49a025cc11bfc",
     ".gitignore": "6072ca6cd9b6b4de",
     "AGENTS.md": "5d71fb1709f0137a",
     "CLAUDE.md": "c52bd048a98a050e",
-    "docs/README.md": "7e7cedd6ecb277b8",
+    "docs/README.md": "07b18345995b5958",
     "docs/handoff.md": "ea64dfc6807853e6",
-    "docs/ledger-format.md": "0a31f86fe5e002b6",
+    "docs/ledger-format.md": "c9037c599fc7d3c0",
     "docs/review-profile.md": "c95f797dfad91553",
     "docs/tasks-archive.md": "beedc50d77a5fc13",
     "docs/tasks.md": "58e90ac5340b9712",
@@ -31,11 +31,11 @@
     "reference/README.md": "d5bed3c74c742c9a",
     "third_party/README.md": "be6ccb9afa1eee2f",
     "tools/external_skills.py": "5e1e97e7bcfbc00d",
-    "tools/ledger.py": "5f5e64c013256475",
-    "tools/pii_gate.py": "52f52c17fc081cb8",
+    "tools/ledger.py": "f312f9acdebaae8d",
+    "tools/pii_gate.py": "6210d61dfc1fa838",
     "tools/setup.py": "a23119d79373f483"
   },
   "name": "friendly-driving",
   "template": "Project-Template",
-  "version": "1.9.2"
+  "version": "1.10.0"
 }

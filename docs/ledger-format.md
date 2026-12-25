@@ -14,7 +14,10 @@ For [`tasks.md`](tasks.md) and [`tasks-archive.md`](tasks-archive.md). From the 
   - `hold`: `next-run` = noticed during a run, left for the next one
   - Two tasks with one ID (after merging branches): `reassign` gives one of them a new ID
   - `dropped` also needs `alternative` (what was intended), `reason`, `revisit`
-  - `body`, **`acceptance`** (completion condition, 完了条件: what must be observed to call it done: the population and the expected value), `SoT` (where the result is written)
+  - `body`, **`acceptance`** (completion condition, 完了条件: what must be observed to call it done: the population and the expected value; `—` = not written yet, the task cannot be started; a list may follow on indented lines), `SoT` (where the result is written)
+- Writing the acceptance:
+  - Name the population, not its size: "0 violations in all tasks of `docs/tasks.md`". The size goes into `result`: "0 of 115 tasks". A check that did not run is reported there as "not run", with the reason, never as 0.
+  - When the task adds or changes a check that is to stop something (a hook, a gate, a validation), include that it turns red when what it guards is broken. The judge breaks it, in a copy; do not break it in your working files.
 - `doing` is only for what is **being worked on now**. Waiting: `blocked`. Paused although it could go on (the user asked to stop, low battery): back to `open` with `stop`, never `blocked`. Leave the reason in the text.
 - Move `done` and `dropped` to the archive **at the start of the next session or run** (`sweep`). Before that, hand over any unmet acceptance to another task.
 - Numbers (counts and so on) belong only in dated lines (`result`, `note`).

@@ -23,7 +23,7 @@ The only index. When you add a document, add a line here.
 
 ## Where to put things
 
-- `docs/` holds design and operation documents. Keep it flat.
+- `docs/` holds design and operation documents. Keep it flat; a project that had folders before keeps them, and lists each folder or its own index above.
 - When procedures or plans multiply, add a folder per kind and list it above.
 - Material to read goes to `../reference/`, external code to `../third_party/`.
 - Raw answers from outside research go to `research/` (list it above when created). Only what was verified moves into a document.

@@ -15,7 +15,7 @@
   ledger.py drop ID --alternative A --reason R --revisit V
   ledger.py parent ID --to ID|none    move a task under another parent
   ledger.py order ID N                change the order
-  ledger.py accept ID --text TEXT     set the acceptance, before the task is started
+  ledger.py accept ID --text TEXT     set the acceptance, before the task is started (`—` = not written yet: cannot be started)
   ledger.py note ID --text TEXT       add a dated line, e.g. a ruling or a repair plan
   ledger.py run start|round|end       the run-tasks run: `start` refuses while another run is alive (--take-over if the user
                                       says it is dead); `round` leaves a sign of life and prints PAUSE when one was asked for
@@ -69,12 +69,24 @@ class Task:
     def __init__(self, num, raw, title, lines, where):
         self.num, self.raw, self.title, self.lines, self.where = num, raw, title, lines, where
 
+    def below(self, i):
+        """Index after the indented lines under line i: a value may be a list that starts on the next line."""
+        end = i + 1
+        while end < len(self.lines) and self.lines[end].strip() and self.lines[end][0] in " \t":
+            end += 1
+        return end
+
     def get(self, *names):
-        for line in self.lines[1:]:
+        for i, line in enumerate(self.lines[1:], 1):
             m = FIELD.match(line)
             if m and m.group(1) in names:
-                return m.group(2).strip().strip("`").strip()
+                value = m.group(2).strip() or " ".join(x.strip() for x in self.lines[i + 1:self.below(i)])
+                return value.strip("`").strip()
         return None
+
+    @property
+    def unwritten(self):
+        return self.get("受入", "acceptance") == NONE
 
     def put(self, name, value, after="blockedBy"):
         """Set a field, or add it after another one. value=None removes it."""
@@ -83,7 +95,8 @@ class Task:
         for i, line in enumerate(self.lines[1:], 1):
             m = FIELD.match(line)
             if m and m.group(1) == name:
-                self.lines[i:i + 1] = [] if new is None else [new]
+                end = i + 1 if m.group(2).strip() else self.below(i)  # a value on the next lines goes with it
+                self.lines[i:end] = [] if new is None else [new]
                 return
             if m and m.group(1) == after:
                 spot = i + 1
@@ -283,7 +296,9 @@ class Ledger:
                 bad("unknown status: %s" % t.status)
                 continue
             if not t.get("受入", "acceptance"):
-                bad("acceptance is missing or empty")
+                bad("acceptance is missing or empty (`%s`: to be written before it is started)" % NONE)
+            elif t.unwritten and t.status in ("doing", "done"):
+                bad("acceptance is `%s`, but the task is %s" % (NONE, t.status))
             if t.get("origin") and t.get("origin") not in ORIGINS:
                 bad("unknown origin: " + t.get("origin"))
             if t.get("hold") and (t.get("hold") != NEXT_RUN or t.status != "open"):
@@ -366,7 +381,7 @@ def cmd_list(led, a):
         for t in tasks:
             extra = "  <- " + " ".join(t.blockers) if t.blockers else ""
             up = "  parent " + t.get("parent") if t.get("parent") else ""
-            print("  %s %s%s%s" % (self_id(led, t), t.title, up, extra))
+            print("  %s %s%s%s%s" % (self_id(led, t), t.title, up, extra, "  (acceptance not written yet)" if t.unwritten else ""))
     def self_id(led, t):
         return led.id(t.num)
     live = sorted((t for t in led.tasks if t.status not in FINISHED), key=led.place)
@@ -408,9 +423,11 @@ def cmd_new(led, a):
     parent = led.find(a.parent) if a.parent else None
     if parent and parent.status in FINISHED:
         raise LedgerError("the parent is already finished")
-    order = a.order if a.order is not None else max([t.order[1] for t in led.tasks if t.order[0] == 0] or [0]) + 1
+    used = [t.order[1] for t in led.tasks if t.order[0] == 0]
+    order = a.order if a.order is not None else max(used or [0]) + 1
+    unordered = a.order is None and any(t.order[0] for t in led.tasks if t.status not in FINISHED)  # a number would put it before those
     lines = ["### %s %s" % (led.id(num), one_line(a.title)), "", "- status: `open`", "- blockedBy: `%s`" % NONE,
-             "- order: %d" % order]
+             ] + ([] if unordered else ["- order: %d" % order])
     if parent:
         lines.append("- parent: `%s`" % led.id(parent.num))
     lines += ["- origin: `%s`" % a.origin, "- body: " + one_line(a.body), "- acceptance: " + one_line(a.accept)]
@@ -439,6 +456,8 @@ def cmd_start(led, a):
     below = [x for x in led.tasks if x.get("parent") and number(x.get("parent")) == t.num and x.status not in FINISHED and not x.get("hold")]
     if below:
         raise LedgerError("its children come first: " + " ".join(led.id(x.num) for x in below))
+    if t.unwritten:
+        raise LedgerError("write the acceptance first: accept %s --text ..." % led.id(t.num))
     others = [x for x in led.tasks if x.status == "doing"]
     if others and not a.also:
         raise LedgerError("%s is doing; stop or finish it first (--also: another session works on it)" % led.id(others[0].num))
@@ -784,7 +803,10 @@ def main(argv=None):
         finally:
             os.close(lock)
     except LedgerError as e:
-        print("ERROR " + str(e), file=sys.stderr)
+        print("ERROR " + str(e).encode("utf-8", "replace").decode(), file=sys.stderr)
+        return 2
+    except UnicodeEncodeError:
+        print("ERROR the text holds broken characters (not UTF-8); nothing was written", file=sys.stderr)
         return 2
 
 

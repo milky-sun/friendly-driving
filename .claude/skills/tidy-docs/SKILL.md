@@ -5,7 +5,7 @@ description: Bring the documents of this project back to one place per fact - th
 
 # Tidy the documents
 
-The aim is that a reader reaches the present state quickly, not that there are fewer lines. Start with a clean `git status`, so that every step can be undone.
+The aim is that a reader reaches the present state quickly, not that there are fewer lines. Start with no uncommitted change in the documents, so that every step can be undone.
 
 ## 1. Look, change nothing yet
 
