@@ -1,14 +1,21 @@
 # CLAUDE.md — friendly-driving
 
-> Purpose and scope are not written yet. Once decided, put them under "Overview" (task T-000002).
-
 ## Overview
 
-(undecided)
+A driving simulator for a licensed driver who has hardly driven since: scenes that feel frightening can be repeated until confidence returns. The core is the feel for where the corners of the car are.
+
+- Principles, scope of the first complete version, how to run, keys: [README.md](README.md). The principles there win over convenience in every design decision.
+- Design, decisions with their dates, stages M1 to M5, what is left out: [DESIGN.md](DESIGN.md)
+- Built with Godot 4.3 (GDScript in `scripts/`). Reference calculations in Rust with a Python mirror in `verification/`; both sides read the car data in `data/cars/`.
+- Done: M1 (car and driver's view), M2 (map, collision, signals, slopes). What is open: the ledger.
 
 ## Rules of this project only
 
-(none yet)
+- The repo is public. Everything committed here can be read by anyone.
+- Never commit `data/display_calibration.json` as a side effect: the sim rewrites it with the values of one person's screen. Add files to git by name, not with `-A`, `.` or `commit -a`. How it will be solved: the ledger, "display_calibration".
+- Another agent works on this project from another environment and pushes directly to `origin/main`. Before starting, `git fetch` and compare; only one side at a time changes the ledger.
+- Documents that existed before the template keep their language (mostly Japanese).
+- Checks: `cargo test` in `verification/`, `python3 verification/python/verify.py`; with Godot also `-- --self-test` and `-- --drive-test` (see README.md and docs/M1.md).
 
 ## Rules of work
 
