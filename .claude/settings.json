@@ -1,0 +1,115 @@
+{
+  "autoMemoryDirectory": "~/ClaudeWork/friendly-driving/memory",
+  "permissions": {
+    "allow": [
+      "Bash(python3 tools/ledger.py:*)",
+      "Bash(python3 tools/pii_gate.py scan)",
+      "Bash(python3 tools/setup.py --check)",
+      "Bash(python3 .claude/skills/unattended-work/scripts/unattended.py check)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/tools/setup.py --check",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/tools/pii_gate.py",
+            "timeout": 30
+          }
+        ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR\"/tools/external_skills.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -e \"$CLAUDE_PROJECT_DIR\"/.unattended/run-tasks.stop ] || echo '{\"hookSpecificOutput\": {\"hookEventName\": \"PostToolUse\", \"additionalContext\": \"The user asked the run-tasks run of this project to pause (.unattended/run-tasks.stop exists). If this conversation is the one that runs the ledger, follow Pausing in the run-tasks skill now. Any other conversation, and any subagent, ignores this.\"}}'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "claudeMdExcludes": [
+    "**/reference/**/CLAUDE.md",
+    "**/reference/**/CLAUDE.local.md",
+    "**/reference/**/AGENTS.md",
+    "**/reference/**/.claude/rules/**",
+    "**/node_modules/**/CLAUDE.md",
+    "**/node_modules/**/CLAUDE.local.md",
+    "**/node_modules/**/AGENTS.md",
+    "**/node_modules/**/.claude/rules/**",
+    "**/.build/**/CLAUDE.md",
+    "**/.build/**/CLAUDE.local.md",
+    "**/.build/**/AGENTS.md",
+    "**/.build/**/.claude/rules/**",
+    "**/tmp/**/CLAUDE.md",
+    "**/tmp/**/CLAUDE.local.md",
+    "**/tmp/**/AGENTS.md",
+    "**/tmp/**/.claude/rules/**",
+    "**/third_party/**/CLAUDE.md",
+    "**/third_party/**/CLAUDE.local.md",
+    "**/third_party/**/AGENTS.md",
+    "**/third_party/**/.claude/rules/**",
+    "**/vendor/**/CLAUDE.md",
+    "**/vendor/**/CLAUDE.local.md",
+    "**/vendor/**/AGENTS.md",
+    "**/vendor/**/.claude/rules/**",
+    "**/target/**/CLAUDE.md",
+    "**/target/**/CLAUDE.local.md",
+    "**/target/**/AGENTS.md",
+    "**/target/**/.claude/rules/**",
+    "**/.venv/**/CLAUDE.md",
+    "**/.venv/**/CLAUDE.local.md",
+    "**/.venv/**/AGENTS.md",
+    "**/.venv/**/.claude/rules/**",
+    "**/venv/**/CLAUDE.md",
+    "**/venv/**/CLAUDE.local.md",
+    "**/venv/**/AGENTS.md",
+    "**/venv/**/.claude/rules/**",
+    "**/site-packages/**/CLAUDE.md",
+    "**/site-packages/**/CLAUDE.local.md",
+    "**/site-packages/**/AGENTS.md",
+    "**/site-packages/**/.claude/rules/**",
+    "**/Pods/**/CLAUDE.md",
+    "**/Pods/**/CLAUDE.local.md",
+    "**/Pods/**/AGENTS.md",
+    "**/Pods/**/.claude/rules/**",
+    "**/.cargo/registry/**/CLAUDE.md",
+    "**/.cargo/registry/**/CLAUDE.local.md",
+    "**/.cargo/registry/**/AGENTS.md",
+    "**/.cargo/registry/**/.claude/rules/**",
+    "**/.cargo/git/**/CLAUDE.md",
+    "**/.cargo/git/**/CLAUDE.local.md",
+    "**/.cargo/git/**/AGENTS.md",
+    "**/.cargo/git/**/.claude/rules/**",
+    "**/go/pkg/mod/**/CLAUDE.md",
+    "**/go/pkg/mod/**/CLAUDE.local.md",
+    "**/go/pkg/mod/**/AGENTS.md",
+    "**/go/pkg/mod/**/.claude/rules/**"
+  ]
+}
