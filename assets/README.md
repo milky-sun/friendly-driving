@@ -34,7 +34,8 @@ Box lower-body meshes are hidden by material; roof/mirror housings
 use a separate `cabin_paint` material instance so they survive.
 `--no-glb` restores the old box car; `--iso` is an exterior QA camera.
 
-Godot import: `sienta_class.glb.import` is gitignored like all
-`*.import`; it regenerates on first editor open (note: a full
+Godot import: `sienta_class.glb.import` is tracked in git
+(it is present in the repo despite the `*.import` gitignore rule);
+it regenerates on first editor open (note: a full
 `--import` also imports every PNG under `screenshots/`, which is
 slow — import in a clean checkout or let the editor do it once).
