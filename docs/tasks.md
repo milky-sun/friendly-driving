@@ -23,6 +23,7 @@
 - acceptance: ①問いの答えが本タスクに書かれている ②`git config user.name` と `git config user.email` が、決めた値を返す（値は file や報告に書かない） ③設定の後の commit 1 つで、名前・メール・署名の有無が決めた通りになっている
 - SoT: `.git/config`（git には入らない）
 - progress 2026-12-25: どの名前とメールを設定するか、署名を付けるか
+- note 2026-12-26: 現状の確認（設定は変えていない）: この repo の .git/config に名前とメールがあり、直前の commit と同じ値。commit.gpgsign は .git/config で false。fca6998 以降の commit 8 つは署名なし。署名しない・名前は repo ごとに置く、は ~/ClaudeWork/CLAUDE.md の user 指示（2026-12-25）にある。受け入れ条件②③は満たしている見込み。閉じてよいかを user に確かめる
 
 ### T-000004 この先のコードを誰がどこで書くかを決める
 
@@ -108,32 +109,36 @@
 
 ### T-000013 ABS作動をHUDに表示する
 
-- status: `open`
+- status: `done`
 - blockedBy: `—`
 - order: 65
 - origin: `found`
 - body: vehicle_model.gdのabs_activeは実装済みだがmain.gd未配線。ABS作動中にHUDへ表示する
 - acceptance: ①湿路面で急踏+BASするとABS表示が出る ②乾路面通常制動では出ない ③--self-test PASS
 - SoT: scripts/main.gd
+- result 2026-12-26: HUD のギア表示の右に「ABS作動」を追加（model.abs_active で点灯、消灯時も枠は同じ大きさ）。Godot 4.3 headless: self-test PASS（新しい確認: アスファルト湿・急ブレーキ 60 km/h で 258 フレーム中 221 点灯、乾・通常で 153 中 0、停止後は消灯）、drive-test PASS（接触 0）、cargo 12 passed、verify.py FAILURES none。画面は --abs-indicator（QA 用）の点灯と通常の消灯をスクリーンショットで確認。人が運転しての確認はしていない
 
 ### T-000014 雨天の水深water_depth_mmを天候側から設定する
 
-- status: `open`
-- blockedBy: `—`
+- status: `blocked`
+- blockedBy: `T-000011`
 - order: 95
 - origin: `found`
 - body: physics.mdのwater_depth_mmは用意済み（既定0.5mm）。M4天候実装時に雨の強さから設定する配線
 - acceptance: ①雨選択でwater_depth_mmが0.5mm超になる ②drive-test 40km/h制動距離が晴れより長い ③--self-test PASS
 - SoT: docs/physics.md
+- progress 2026-12-26: 雨を選ぶ仕組み（M4）が無いと、受け入れ条件①「雨選択で」を確かめられない。M4 の中で配線する
 
 ### T-000015 タイヤ温度tire_temp_cの冷間スタートを課題化する
 
-- status: `open`
-- blockedBy: `—`
+- status: `blocked`
+- blockedBy: `user`
+- pending: `T-000015-1.md`
 - order: 66
 - origin: `found`
 - body: tire_temp_c実装済み（初期40°C予熱）。冷間スタート時のμ低下を体験できる設定/課題にするか検討
 - acceptance: ①冷間（5°C以下）開始で制動距離が予熱時より長いことをdrive-testで確認 ②READMEに記載
 - SoT: docs/physics.md
+- progress 2026-12-26: 入れるか、どう選ばせるか、どの条件で違いが出ればよいか。今のモデルでは乾いた路面の 5°C で制動距離が変わらない（実測は問いの file）
 
 ## Finished (swept to tasks-archive.md at the start of the next session)

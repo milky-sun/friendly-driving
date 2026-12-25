@@ -82,6 +82,8 @@ var cluster_speed_needle: Node3D
 var cluster_tach_needle: Node3D
 var cluster_speed_label: Label3D
 var surface_label: Label
+var abs_label: Label
+var abs_indicator_qa: bool = false  # QA only (--abs-indicator): lit for a screenshot
 var ground_material: StandardMaterial3D
 var surfaces: Array = []
 var surface_index := 0
@@ -227,6 +229,8 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--surface="):  # QA only
 			_apply_surface(int(arg.trim_prefix("--surface=")))
+	if "--abs-indicator" in OS.get_cmdline_user_args():  # QA only
+		abs_indicator_qa = true
 	if "--vignette" in OS.get_cmdline_user_args():  # QA only
 		vignette_on = true
 	if "--quick-look-left" in OS.get_cmdline_user_args():  # QA only: as if [ tapped
@@ -1101,6 +1105,16 @@ func _build_hud() -> void:
 		gl.add_theme_font_size_override("font_size", 54)
 		gear_row.add_child(gl)
 		gear_labels[g] = gl
+	# ABS operation indicator. A real car tells the driver through pedal
+	# pulsation, which a keyboard cannot give; this text stands in for it.
+	# Always laid out (alpha only) so the panel does not jump when it lights.
+	abs_label = Label.new()
+	abs_label.text = "ABS作動"
+	abs_label.add_theme_font_size_override("font_size", 30)
+	abs_label.add_theme_color_override("font_color", Color(1.0, 0.75, 0.15))
+	abs_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	abs_label.modulate.a = 0.0
+	gear_row.add_child(abs_label)
 	surface_label = Label.new()
 	surface_label.add_theme_font_size_override("font_size", 26)
 	vbox.add_child(surface_label)
@@ -1620,6 +1634,7 @@ func _update_hud() -> void:
 	else:
 		surface_label.text = "路面: %s μ=%.2f" % [surf["name"], model.surface_mu]
 		surface_label.add_theme_color_override("font_color", Color(0.75, 0.78, 0.82))
+	_update_abs_indicator()
 	for g in gear_labels.keys():
 		var gl: Label = gear_labels[g]
 		if g == model.gear():
@@ -1657,6 +1672,9 @@ func _update_hud() -> void:
 			"" if fov_mode == 1 else "（校正値はGで校正にすると反映）",
 			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
 		_layout_hud()
+
+func _update_abs_indicator() -> void:
+	abs_label.modulate.a = 1.0 if model.abs_active or abs_indicator_qa else 0.0
 
 # ---------------------------------------------------------------- scripted drive-through
 
@@ -2191,6 +2209,43 @@ func _run_self_test() -> bool:
 		wet60.step(1.0 / 60.0, 0.0, 1.0, 0.0)
 		wt += 1.0 / 60.0
 	print("brake profile 60km/h wet normal: stop %.2f s, dist %.2f m" % [wt, -wet60.position.z])
+	# ABS indicator on the HUD: lit while ABS cycles (wet asphalt, stomp +
+	# BAS from 60 km/h), never lit in a normal stop on dry asphalt, and off
+	# again once the car has stopped.
+	var hud_model: RefCounted = model
+	for wet_panic in [true, false]:
+		var am: RefCounted = VehicleModelScript.new(car_data)
+		am.brake_pedal = 1.0
+		am.request_shift(1); am.request_shift(1); am.request_shift(1)
+		am.brake_pedal = 0.0
+		am.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt" if wet_panic else "mu_dry_asphalt"])
+		am.surface_wet = wet_panic
+		am.speed = 60.0 / 3.6
+		model = am
+		var lit_frames: int = 0
+		var frames: int = 0
+		while absf(am.speed) > 0.03 and frames < 60 * 12:
+			am.step(1.0 / 60.0, 0.0, 2.0 if wet_panic else 1.0, 0.0)
+			_update_abs_indicator()
+			if abs_label.modulate.a > 0.5:
+				lit_frames += 1
+			frames += 1
+		am.step(1.0 / 60.0, 0.0, 2.0 if wet_panic else 1.0, 0.0)
+		_update_abs_indicator()
+		var lit_at_rest: bool = abs_label.modulate.a > 0.5
+		print("ABS indicator %s: lit %d of %d frames, lit at rest %s" % [
+			"wet panic" if wet_panic else "dry normal", lit_frames, frames, lit_at_rest])
+		if wet_panic and lit_frames < 30:
+			ok = false
+			print("FAIL: ABS indicator did not light in a wet panic stop")
+		if not wet_panic and lit_frames > 0:
+			ok = false
+			print("FAIL: ABS indicator lit in a normal dry stop")
+		if lit_at_rest:
+			ok = false
+			print("FAIL: ABS indicator stayed lit after the car stopped")
+	model = hud_model
+	_update_abs_indicator()
 	# ---- M2: map graph connectivity (every element reachable) ----
 	var reachable: int = course_map.reachable_node_count()
 	print("map graph: %d/%d nodes reachable" % [reachable, course_map.graph_nodes.size()])
