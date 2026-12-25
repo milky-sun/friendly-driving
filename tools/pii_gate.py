@@ -8,7 +8,8 @@
   pii_gate.py pre-push              git hook: the commits that no remote has yet, e.g. from before a name was added
   pii_gate.py init                  create .pii-names.ini if missing, and install the git hooks (tools/setup.py calls this)
   pii_gate.py add-names FILE        copy the names in FILE (one per line) into .pii-names.ini; prints only how many
-  pii_gate.py scan [--history]      check every file of the project, e.g. after adding a name; or every commit
+  pii_gate.py scan [--history] [--all]   check every file of the project, e.g. after adding a name; or every commit.
+                                    With --all each place is listed, not only the first ones and the number per file
 
 The git hooks are what decides: they see exactly what git is about to record, however the command was written.
 The Claude Code hook gives an earlier answer for files, checks the texts of PRs and issues, which no git hook sees, and
@@ -19,8 +20,11 @@ Two grades. Stopped: everything in the list (names, hosts, IP addresses), home f
 secrets, MAC addresses. The address of this repo itself (owner/repo of origin) is allowed. Only reported: other IP addresses and other home folders, because ordinary code is full of them.
 The user of this machine is the login name, and each `git config pii.user NAME` (kept in .git/config, never in a file).
 Only new lines are checked, so old text does not block work. Not checked: files git ignores, and external code in
-third_party/ (only its README.md is), and binary files (archives, databases): those are named in a report. PR texts are checked when they are
+third_party/ (only its README.md is), and binary files (archives, databases, encrypted files): those are named in a report. What
+is binary is decided by the content, not by .gitattributes: there, anything could be called binary. PR texts are checked when they are
 in the command or in a file it names; a web page or another program that sends text is not seen.
+Folders of published material (papers) can be listed under [exempt]: names in the text of those files are let through. Everything else
+is checked there too: hosts, secrets, home folders, and the names of the files.
 In a git worktree the list of the main folder counts.
 What `setup.py --check` says about this machine and the user accepts: `git config --add pii.accept gitleaks` (or hooks).
 gitleaks is used for secrets if installed; otherwise a few well-known forms are recognized.
@@ -40,6 +44,7 @@ import unicodedata
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 LIST = ".pii-names.ini"
+CONTROL = bytes(b for b in range(1, 32) if not 7 <= b <= 15 and b != 27) + b"\x7f"  # no text encoding uses these; NUL is judged in decode
 SAMPLE = """# Names that must not appear in the files, commits and PRs of this project.
 # One per line. Lines starting with # or ; are comments. Never put this file under git.
 # Upper and lower case are the same. "Ann Example" also finds ann_example, AnnExample and ann.example,
@@ -47,6 +52,9 @@ SAMPLE = """# Names that must not appear in the files, commits and PRs of this p
 
 [allow]
 # text that is allowed although a check finds it: a regular expression between slashes, e.g. /build-\d+/
+
+# A section [exempt], above [names], takes folders with published material, one per line, e.g. reference/papers/
+# Names in the text of the files there are let through, nothing else.
 
 [hosts]
 # host names, login names and IP addresses of real machines
@@ -130,7 +138,7 @@ def list_path():
 
 class Rules:
     def __init__(self):
-        self.words, self.allow, self.missing, self.none = [], [], False, False
+        self.words, self.allow, self.folders, self.missing, self.none = [], [], [], False, False
         try:
             login = getpass.getuser()
         except Exception:
@@ -157,16 +165,20 @@ class Rules:
             m = re.match(r"^\[(\w+)\]$", line)
             if m:
                 section = m.group(1).lower()
-                if section not in ("names", "hosts", "allow"):
+                if section not in ("names", "hosts", "allow", "exempt"):
                     raise RuntimeError("%s line %d: unknown section" % (LIST, n))
             elif section is None:
-                raise RuntimeError("%s line %d: write it under [names], [hosts] or [allow]" % (LIST, n))
+                raise RuntimeError("%s line %d: write it under [names], [hosts], [allow] or [exempt]" % (LIST, n))
             elif section == "allow":
                 m = re.match(r"^/(.+)/(?:\s+[#;].*)?$", full)
                 try:
                     self.allow.append(re.compile(m.group(1)))
                 except (AttributeError, re.error):  # most likely a name in the wrong section
                     raise RuntimeError("%s line %d: [allow] takes regular expressions between slashes; names go under [names]" % (LIST, n))
+            elif section == "exempt":
+                if not line.endswith("/") or re.search(r"[*?\[\\]", line) or set(line[:-1].split("/")) & {"", ".", "..", "~"}:  # or a name in the wrong section
+                    raise RuntimeError("%s line %d: [exempt] takes folders of this project that end with /; names go under [names]" % (LIST, n))
+                self.folders.append(line)
             elif line == "none":
                 self.none = True
             else:
@@ -191,14 +203,17 @@ class Rules:
             text = a.sub(" ", text)
         return text
 
+    def exempt(self, rel):
+        return rel.startswith(tuple(self.folders))
+
     def file_name(self, name):
         return self.scan(name) + (["file that holds secrets"] if SECRET_FILE.search(self.rest(name)) else [])
 
-    def scan(self, text, where=None):
-        """The kinds that must be stopped. With `where`, the kinds that are only reported go to NOTES."""
+    def scan(self, text, where=None, names=True):
+        """The kinds that must be stopped. With `where`, the kinds that are only reported go to NOTES. names=False: in an exempt folder."""
         text = self.rest(text)
         wide = unicodedata.normalize("NFKC", text)
-        found = {kind for kind, p in self.words if p.search(wide)}
+        found = {kind for kind, p in self.words if (names or kind != KINDS["names"]) and p.search(wide)}
         if any(bad_mac(m.group(0)) for m in MAC.finditer(text)):
             found.add("MAC address")
         if self.my_home.search(text):
@@ -305,6 +320,24 @@ def decode(data):
     return data.decode("utf-8", "replace"), False
 
 
+def scrambled(data):
+    """Is this a binary file without a NUL, e.g. a small encrypted one? It has control characters of many kinds; text has none,
+    whatever its encoding, or one or two kinds that separate fields."""
+    kinds = [data.count(c) for c in CONTROL]
+    return len(kinds) - kinds.count(0) >= 10 and sum(kinds) > len(data) * 0.02
+
+
+def readable(raw):
+    """What somebody could read in a line of a binary file: the whole line, or longer pieces, e.g. the author in a PDF or a key.
+    Shorter ones are there by chance."""
+    try:
+        if len(raw) >= 8 and raw.translate(None, CONTROL + b"\0") == raw:
+            return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    return "\t".join(p.decode() for p in re.findall(rb"[ -~]{12,}", raw))
+
+
 def skipped(rel):
     return rel.startswith(EXTERNAL) and rel != INVENTORY
 
@@ -319,7 +352,7 @@ def check_rows(rows, rules):
             if not MEDIA.search(name):
                 NOTES.append("%s  not plain text, so its content was not checked, or not reliably" % shown(name))
             continue
-        for k in rules.scan(line, "%s:%s" % (shown(name), n)) if n else rules.file_name(line):
+        for k in rules.scan(line, "%s:%s" % (shown(name), n), not rules.exempt(name)) if n else rules.file_name(line):
             hits.append("%s:%s  %s" % (shown(name), n, k) if n else "file name  " + k)
     lines = [r for r in rows if r[1]]
     for n in gitleaks("\n".join(rules.rest(r[2]) for r in lines)):
@@ -329,57 +362,97 @@ def check_rows(rows, rules):
 
 def content_rows(name, data):
     text, sure = decode(data)
+    if not sure and text and scrambled(data):
+        return [(name, -1, "")] + [(name, n, readable(l)) for n, l in enumerate(data.split(b"\n"), 1)]
     return ([] if sure else [(name, -1, "")]) + [(name, n, l) for n, l in enumerate(text.split("\n"), 1)]
 
 
-def diff_rows(*command):
+def path_in(l, side):
+    """The path in a line of a diff, `b/x` or, when the name holds a quote, a backslash or a control character, `"b/x\\"y"`. "" for /dev/null."""
+    l = l.rstrip("\t")  # git adds one after a name with a space; a tab in the name itself is written \\t
+    if l == "/dev/null":
+        return ""
+    if l.startswith('"') and l.endswith('"'):
+        named = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r"}
+        l = re.sub(r"\\([0-7]{3}|.)", lambda m: chr(int(m.group(1), 8)) if len(m.group(1)) == 3 else named.get(m.group(1), m.group(1)), l[1:-1])
+    if not l.startswith(side + "/"):  # guessing would check it as if it were another file
+        raise RuntimeError("cannot read the name of a file in the output of git")
+    return l[2:]
+
+
+def only_renamed(command, rules):
+    """{old name: new name} of files that `git diff` finds renamed and otherwise unchanged, and that were checked in the old place too."""
+    out = text_of(*command, "--relative", "-M100%", "--name-status", "--diff-filter=R", "-z").split("\0")
+    return {old: new for old, new in zip(out[1::3], out[2::3]) if not skipped(old) and (rules.exempt(new) or not rules.exempt(old))}
+
+
+def diff_rows(*command, rules):
     """Added lines and the names of the files below ROOT, from `git diff ...` or `git log -p ...`. A line that the same diff
-    takes away elsewhere was only moved: it is no new text and is left out.
+    takes away elsewhere was only moved: it is no new text and is left out, wherever it went. What comes out of third_party/ or an exempt folder is new.
     --relative keeps it to this folder when the repo is larger."""
-    out = bytes_of("-c", "core.quotepath=off", *command, "--relative", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    out = bytes_of("-c", "core.quotepath=off", *command, "--relative", "-U0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
                    "--src-prefix=a/", "--dst-prefix=b/")
-    rows, path, line, body, commit, gone = [], "", 0, False, "", collections.Counter()
+    rows, path, line, body, commit, gone, renamed = [], "", 0, False, "", collections.Counter(), {}
+    raws, unsure = collections.defaultdict(list), set()  # the added lines of each file, as they are; the files with lines that are not surely text
     if command[0] == "diff":
         names = text_of(*command, "--relative", "--name-only", "--diff-filter=ACR", "-z")
         rows = [(n, 0, n) for n in names.split("\0") if n]
+        renamed = only_renamed(command, rules)
     for raw in out.split(b"\n"):
         l, sure = decode(raw)
         if l.startswith("\1"):  # see history_rows
             commit, body = " in commit " + l[1:], False
         elif l.startswith("diff --git "):
-            body = False
-        elif not body and l.startswith("+++ b/"):
-            path = l[6:].rstrip("\t")
-            if commit:
+            body, path, deleted = False, "", False
+        elif not body and l.startswith("deleted file mode "):
+            deleted = True
+        elif not body and l.startswith("--- "):
+            path = path_in(l[4:], "a")  # stays the path when the file is deleted
+        elif not body and l.startswith("+++ "):
+            path = path_in(l[4:], "b") or path
+            if commit and not deleted:
                 rows.append((path, 0, path))
-        elif not body and l.startswith("Binary files ") and re.search(r" and b/.+ differ$", l):
-            path = re.search(r" and b/(.+) differ$", l).group(1)
-            rows += content_rows(path, git("show", ":./" + path).stdout) if "--cached" in command else [(path, 0, path), (path, -1, "")]
+        elif not body and l.startswith("Binary files ") and not deleted:
+            both = l[len("Binary files "):-len(" differ")]  # `/dev/null and b/x`, or `a/x and b/x`, where both halves are equally long
+            path = path_in(both[len("/dev/null and "):] if both.startswith("/dev/null and ") else both[(len(both) - 5) // 2 + 5:], "b")
+            if "--cached" not in command:
+                rows += [(path, 0, path), (path, -1, "")]
+            elif path not in renamed.values():
+                rows += content_rows(path, bytes_of("show", ":./" + path))
         elif l.startswith("@@ "):
             body, line = True, int(re.search(r"\+(\d+)", l).group(1))
+        elif body and (path in renamed if l.startswith("-") else path in renamed.values()):
+            pass  # nothing new, and nothing that is gone
         elif body and l.startswith("+"):
-            rows += ([] if sure else [(path, -1, "")]) + [(path, "%d%s" % (line, commit), l[1:])]
+            rows += ([] if sure else [(path, -1, "")]) + [(path, "%d%s" % (line, commit), l[1:], raw[1:])]
+            raws[path, commit].append(raw[1:])
+            if not sure:
+                unsure.add((path, commit))
             line += 1
         elif body and l.startswith("-") and not skipped(path):
-            gone[commit, l[1:]] += 1
-    out = []
+            gone[commit, rules.exempt(path), l[1:]] += 1
+    binary, out = {key for key in unsure if scrambled(b"\n".join(raws[key]))}, []
     for row in rows:
-        place = re.match(r"\d+(.*)", str(row[1])) if row[1] not in (0, -1) else None
-        if place and gone[place.group(1), row[2]] > 0:
-            gone[place.group(1), row[2]] -= 1
-        else:
-            out.append(row)
+        if len(row) == 4:
+            commit = re.match(r"\d+(.*)", row[1]).group(1)
+            moved = next((key for key in ((commit, True, row[2]), (commit, False, row[2])) if gone[key] > 0 and (rules.exempt(row[0]) or not key[1])), None)
+            if moved:
+                gone[moved] -= 1
+                continue
+            if (row[0], commit) in binary:
+                row = (row[0], row[1], readable(row[3]))
+        out.append(row[:3])
     return out
 
 
-def history_rows(*commits):
+def history_rows(*commits, rules):
     rows, commit = [], ""
     for l in text_of("log", "--format=%x01%h%n%B", *commits).split("\n"):
         if l.startswith("\1"):
             commit = l[1:]
         else:
             rows.append(("commit message", "in " + commit, l))
-    return rows + diff_rows("log", "-p", "--format=%x01%h", *commits)
+    return rows + diff_rows("log", "-p", "--format=%x01%h", *commits, rules=rules)
 
 
 def file_rows(names):
@@ -419,7 +492,7 @@ def check_write(tool, given, cwd):
             continue
         added.append(line)
         # In an Edit, rewriting a line that already had it is not new
-        hits += ["%s (line %d of the new text)  %s" % (rel, n, kind) for kind in rules.scan(line, "%s (line %d of the new text)" % (rel, n))
+        hits += ["%s (line %d of the new text)  %s" % (rel, n, kind) for kind in rules.scan(line, "%s (line %d of the new text)" % (rel, n), not rules.exempt(rel))
                  if new is None or kind in new]
     return hits + (["%s  secret (gitleaks)" % rel] if gitleaks(rules.rest("\n".join(added))) else [])
 
@@ -461,8 +534,8 @@ def check_command(command, cwd):
                           % ("git init; " if state == "no repo" else ""))
     rules, hits = Rules(), []
     if commits and state == "impossible":  # then this is all that can be done; files made by this same command are not seen
-        rows = diff_rows("diff", "--cached") + diff_rows("diff")
-        hits += check_rows(rows + (history_rows("HEAD", "--not", "--remotes") if "push" in commits.group(0) else []), rules)
+        rows = diff_rows("diff", "--cached", rules=rules) + diff_rows("diff", rules=rules)
+        hits += check_rows(rows + (history_rows("HEAD", "--not", "--remotes", rules=rules) if "push" in commits.group(0) else []), rules)
     if sends or hits or (commits and state == "impossible"):
         where = "the command text"
         hits += [where + "  " + k for k in rules.scan(DIRS.sub(" ", command)) if k != MY_HOME]  # a path in a command is not a text
@@ -494,28 +567,29 @@ def check_text_file(name, command, places, rules):
         + (["the file with the text  secret (gitleaks)"] if gitleaks(rules.rest(text)) else [])
 
 
-def report(hits):
+def report(hits, everything=False):
     hits = list(dict.fromkeys(hits))
     more = []
-    if len(hits) > 30:
+    if len(hits) > 30 and not everything:
         files = collections.Counter(re.split(r":\d+| +", h)[0] for h in hits).most_common()
         more = ["... and %d more. In all:" % (len(hits) - 30)] + ["%6d  %s" % (n, f) for f, n in files[:30]] + ["..."] * (len(files) > 30)
-    return ("pii_gate: this must not be written here (values are not shown)\n  " + "\n  ".join(hits[:30] + more)
+    return ("pii_gate: this must not be written here (values are not shown)\n  " + "\n  ".join((hits if everything else hits[:30]) + more)
             + "\nName people by role and machines by alias; write paths relative or with ~; keep secrets outside git."
-              "\nChange [allow] in " + LIST + ", or go around this check, only when the user says so.")
+              "\nChange [allow] or [exempt] in " + LIST + ", or go around this check, only when the user says so.")
 
 
-def reported():
+def reported(everything=False):
     lines = list(dict.fromkeys(NOTES))
     more = []
-    if len(lines) > 10:  # by file and kind, so that one address in a note is not lost among a hundred in the tests
+    if len(lines) > 10 and not everything:  # by file and kind, so that one address in a note is not lost among a hundred in the tests
         files = collections.Counter(re.sub(r":\d+(?=  )", "", n) for n in lines).most_common()[::-1]
         more = ["... and %d more. In all:" % (len(lines) - 10)] + ["%6d  %s" % (n, f) for f, n in files[:60]] + ["..."] * (len(files) > 60)
-    return ("pii_gate: not stopped, but look at it (values are not shown)\n  " + "\n  ".join(lines[:10] + more)
+    return ("pii_gate: not stopped, but look at it (values are not shown)\n  " + "\n  ".join((lines if everything else lines[:10]) + more)
             + "\nIf it belongs to a real machine or person, replace it and tell the user, who can add it to " + LIST + ".") if lines else ""
 
 
 def git_hook(args):
+    everything, args = args[0] == "scan" and "--all" in args, [a for a in args if a != "--all"]
     try:
         rules = Rules()
         if args[0] == "commit-msg":
@@ -527,29 +601,35 @@ def git_hook(args):
                 lines = lines[:notes]
             hits = ["commit message:%d  %s" % (n, k) for n, l in enumerate(lines, 1)
                     for k in rules.scan(l, "commit message:%d" % n)]
-        elif args == ["scan", "--history"]:
-            hits = check_rows(history_rows("--all"), rules)
+        elif args[0] == "scan" and "--history" in args:
+            hits = check_rows(history_rows("--all", rules=rules), rules)
         elif args[0] == "pre-push":
             hits = check_push(rules)
             NOTES.clear()  # they were shown at the commit
         elif args[0] == "post-merge":
-            hits = check_rows(diff_rows("diff", "ORIG_HEAD", "HEAD"), rules)
+            hits = check_rows(diff_rows("diff", "ORIG_HEAD", "HEAD", rules=rules), rules)
         elif args[0] == "scan":
             r = git("ls-files", "-co", "--exclude-standard", "-z")
             names = r.stdout.decode("utf-8", "replace").split("\0") if r.returncode == 0 else \
                 [os.path.relpath(os.path.join(d, f), ROOT) for d, _, fs in os.walk(ROOT) for f in fs if f != LIST]
             names = [n for n in names if not PLACE_FOR_SECRETS.match(n)] if r.returncode else names
-            hits = check_rows(file_rows(sorted(n for n in set(names) if n and os.path.exists(os.path.join(ROOT, n)))), rules)
+            names = sorted(n for n in set(names) if n and os.path.exists(os.path.join(ROOT, n)))
+            hits = check_rows(file_rows(names), rules)
+            free = sum(map(rules.exempt, names))
+            if free:
+                print("names were not looked for in %d files: their folders are under [exempt] in %s" % (free, LIST))
         else:
-            hits = check_rows(diff_rows("diff", "--cached"), rules)
+            hits = check_rows(diff_rows("diff", "--cached", rules=rules), rules)
             if not rules.words and not rules.none:
                 print("pii_gate: %s has no names, so names were not checked" % LIST, file=sys.stderr)
     except Exception as e:  # a check that could not run is not a pass
         hits = ["could not check: %s: %s" % (type(e).__name__, e)]
     if reported():
-        print(reported(), file=sys.stderr)
+        print(reported(everything), file=sys.stderr)
     if hits:
-        print(report(hits), file=sys.stderr)
+        print(report(hits, everything), file=sys.stderr)
+        if args[0] == "scan" and not everything:
+            print("Each place, not only the first: the same command with --all", file=sys.stderr)
         if args[0] in ("pre-push", "post-merge") or "--history" in args:
             print("This is in commits already. Correct the files in a new commit; whether to rewrite the history%s is for the user to say."
                   % (" before anything is pushed" if args[0] == "pre-push" else ""), file=sys.stderr)
@@ -567,7 +647,7 @@ def check_push(rules):
             hits += ["the branch name  " + k for k in rules.scan(ref)]
         if remote.strip("0") and git("cat-file", "-e", remote).returncode == 0:
             known.append(remote)
-    return hits + (check_rows(history_rows(*tips, "--not", "--remotes", *known), rules) if tips else [])
+    return hits + (check_rows(history_rows(*tips, "--not", "--remotes", *known, rules=rules), rules) if tips else [])
 
 
 def hook_line(name):
@@ -727,7 +807,7 @@ def main(args):
         return init()
     if len(args) == 2 and args[0] == "add-names":
         return add_names(args[1])
-    if args in (["pre-commit"], ["scan"], ["scan", "--history"]) or (args[0] == "commit-msg" and len(args) == 2) \
+    if args == ["pre-commit"] or (args[0] == "scan" and sorted(args[1:]) in ([], ["--all"], ["--history"], ["--all", "--history"])) or (args[0] == "commit-msg" and len(args) == 2) \
             or args[0] in ("post-merge", "pre-push"):
         return git_hook(args)
     print(__doc__, file=sys.stderr)

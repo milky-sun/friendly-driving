@@ -40,7 +40,7 @@ Do not add to this file. Everything has its own place:
 | Lessons to keep | `memory/` |
 | What was changed | the commit message |
 
-There are no hand-written handover notes (`docs/sessions/`) in this project. Records by Claude's own mechanisms may stay as before. Claude Code also keeps the conversations, for a time set on each machine.
+No hand-written handover notes are added to this project. If it has a `sessions/` folder from before, that is a record of the past: read it only for history, add nothing. Records by Claude's own mechanisms may stay as before. Claude Code also keeps the conversations, for a time set on each machine.
 
 ## Changing this file
 

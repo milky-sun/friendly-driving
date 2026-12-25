@@ -31,4 +31,6 @@ For decisions the agent made alone, such as an operation that cannot be undone, 
 - What was measured beforehand (sandbox, copy, dry run) and what was observed afterwards
 - What cannot be undone, and how to change course if the user disagrees
 
+Also when another agent rules in place of the user, who looks at it afterwards: the task no longer waits, so the question becomes a report. Write the ruling into the task, rename the file (`T-nnnnnn-k.md` to `report-T-nnnnnn-k.md`), put at its top who ruled and that the user has not confirmed it, then `unblock` with a note that says the same.
+
 The user deletes a report after reading it, or writes an objection into it. An objection becomes a new task.
