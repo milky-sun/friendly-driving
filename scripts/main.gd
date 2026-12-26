@@ -7,12 +7,15 @@ extends Node3D
 
 const VehicleModelScript := preload("res://scripts/vehicle_model.gd")
 const CourseMapScript := preload("res://scripts/course_map.gd")
+const TrafficScript := preload("res://scripts/traffic.gd")
 # Start pose: school vertical arterial, left lane heading north, level
 # crossing and signal 1 ahead. Rear-axle centre, heading 0 = north.
 const START_POS := Vector3(-81.75, 0.0, 62.0)
 const START_HEADING: float = 0.0
 
 var course_map: Node3D
+var traffic: Node3D
+var traffic_density: int = 8  # M3: Y cycles 0/4/8/12/16; --traffic=N
 var contact_count: int = 0
 var contact_cooldown: float = 0.0
 var contact_message: String = ""
@@ -82,8 +85,6 @@ var cluster_speed_needle: Node3D
 var cluster_tach_needle: Node3D
 var cluster_speed_label: Label3D
 var surface_label: Label
-var abs_label: Label
-var abs_indicator_qa: bool = false  # QA only (--abs-indicator): lit for a screenshot
 var ground_material: StandardMaterial3D
 var surfaces: Array = []
 var surface_index := 0
@@ -126,6 +127,12 @@ var dry_brake_dist: float = 0.0
 var wet_brake_dist: float = 0.0
 var brake_stage: int = 0
 
+func _has_traffic_arg() -> bool:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--traffic="):
+			return true
+	return false
+
 func load_json(path: String) -> Dictionary:
 	var text: String = FileAccess.get_file_as_string(path)
 	var parsed: Variant = JSON.parse_string(text)
@@ -134,9 +141,23 @@ func load_json(path: String) -> Dictionary:
 	push_error("Failed to parse JSON: " + path)
 	return {}
 
+# T-000006: tracked display_calibration.json holds shared defaults only.
+# Personal values live in display_calibration.local.json (gitignored),
+# merged over the defaults at startup and the only file ever written.
+const DISPLAY_CFG_DEFAULT := "res://data/display_calibration.json"
+const DISPLAY_CFG_LOCAL := "res://data/display_calibration.local.json"
+
+func load_display_cfg() -> Dictionary:
+	var cfg: Dictionary = load_json(DISPLAY_CFG_DEFAULT)
+	if FileAccess.file_exists(DISPLAY_CFG_LOCAL):
+		var local: Dictionary = load_json(DISPLAY_CFG_LOCAL)
+		for key in local.keys():
+			cfg[key] = local[key]
+	return cfg
+
 func _ready() -> void:
 	car_data = load_json("res://data/cars/sienta_class.json")
-	display_cfg = load_json("res://data/display_calibration.json")
+	display_cfg = load_display_cfg()
 	display_height_m = float(display_cfg["display_height_m"])
 	viewing_distance_m = float(display_cfg["viewing_distance_m"])
 	fov_mode = clampi(int(display_cfg.get("fov_mode", 0)), 0, 2)
@@ -168,6 +189,17 @@ func _ready() -> void:
 	course_map = CourseMapScript.new()
 	add_child(course_map)
 	course_map.build()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--traffic="):
+			traffic_density = clampi(int(arg.trim_prefix("--traffic=")), 0, 24)
+	if "--drive-test" in OS.get_cmdline_user_args() and not _has_traffic_arg():
+		traffic_density = 0  # deterministic scripted route (T-000010 acceptance 5)
+	traffic = TrafficScript.new()
+	add_child(traffic)
+	traffic.build(course_map, traffic_density)
+	if "--drive-test" in OS.get_cmdline_user_args() and not _has_traffic_arg():
+		traffic.enabled = false
+		traffic.visible = false
 	ground_material = course_map.road_material
 	car_node = _build_car()
 	add_child(car_node)
@@ -229,8 +261,6 @@ func _ready() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--surface="):  # QA only
 			_apply_surface(int(arg.trim_prefix("--surface=")))
-	if "--abs-indicator" in OS.get_cmdline_user_args():  # QA only
-		abs_indicator_qa = true
 	if "--vignette" in OS.get_cmdline_user_args():  # QA only
 		vignette_on = true
 	if "--quick-look-left" in OS.get_cmdline_user_args():  # QA only: as if [ tapped
@@ -979,7 +1009,7 @@ func _save_display_cfg() -> void:
 	display_cfg["mirror_yaw_deg"] = mirror_yaw_deg
 	display_cfg["mirror_pitch_deg"] = mirror_pitch_deg
 	display_cfg["mirror_hud_size_mode"] = mirror_hud_size_mode
-	var f := FileAccess.open("res://data/display_calibration.json", FileAccess.WRITE)
+	var f := FileAccess.open(DISPLAY_CFG_LOCAL, FileAccess.WRITE)  # personal values only; never the tracked defaults
 	if f:  # exported builds may be read-only; failing to persist is not fatal
 		f.store_string(JSON.stringify(display_cfg, "\t") + "\n")
 
@@ -1105,16 +1135,6 @@ func _build_hud() -> void:
 		gl.add_theme_font_size_override("font_size", 54)
 		gear_row.add_child(gl)
 		gear_labels[g] = gl
-	# ABS operation indicator. A real car tells the driver through pedal
-	# pulsation, which a keyboard cannot give; this text stands in for it.
-	# Always laid out (alpha only) so the panel does not jump when it lights.
-	abs_label = Label.new()
-	abs_label.text = "ABS作動"
-	abs_label.add_theme_font_size_override("font_size", 30)
-	abs_label.add_theme_color_override("font_color", Color(1.0, 0.75, 0.15))
-	abs_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	abs_label.modulate.a = 0.0
-	gear_row.add_child(abs_label)
 	surface_label = Label.new()
 	surface_label.add_theme_font_size_override("font_size", 26)
 	vbox.add_child(surface_label)
@@ -1140,7 +1160,7 @@ S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
 クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
 F1四隅 F2進路 F3俯瞰  I/K・U/J シート
-C校正 G視野 N減光 V路面切替  Mミラー表示 Bミラー大きさ\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
+C校正 G視野 N減光 V路面切替 Y交通量 Mミラー表示 Bミラー大きさ\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -1395,6 +1415,12 @@ func _input(event: InputEvent) -> void:
 				head_pitch = deg_to_rad(-11.0)
 			KEY_V:
 				_apply_surface(surface_index + 1)
+			KEY_Y:
+				var presets: Array[int] = [0, 4, 8, 12, 16]
+				var idx: int = presets.find(traffic_density)
+				traffic_density = presets[(idx + 1) % presets.size()] if idx >= 0 else 8
+				traffic.set_density(traffic_density)
+				model.last_shift_message = "交通量: 車%d台（歩行者・自転車・列車あり）" % traffic_density
 			KEY_H:
 				show_help = not show_help
 				_layout_hud()
@@ -1472,9 +1498,12 @@ func _process(delta: float) -> void:
 			model.parking_brake = bool(inp.get("parking", false))
 			_step_model(1.0 / 60.0, inp["throttle"], inp["brake"], inp["steer"])
 		course_map.update_map(16.0 / 60.0)
+		traffic.update_traffic(16.0 / 60.0, Vector2(model.position.x, model.position.z), model.heading, model.speed)
 	else:
 		_step_model(delta, throttle, brake, steer)
 		course_map.update_map(delta)
+		traffic.update_traffic(delta, Vector2(model.position.x, model.position.z), model.heading, model.speed)
+	_check_traffic_contact()
 	contact_cooldown = maxf(contact_cooldown - delta, 0.0)
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
@@ -1528,6 +1557,15 @@ func _step_model(dt: float, throttle: float, brake: float, steer: float) -> void
 	model.slope_grade = course_map.grade_along(model.position, model.heading)
 	model.step(dt, throttle, brake, steer)
 	_resolve_collision()
+
+func _check_traffic_contact() -> void:
+	var who: String = traffic.player_contact(Vector2(model.position.x, model.position.z))
+	if who != "" and contact_cooldown <= 0.0:
+		contact_count += 1
+		contact_message = "接触！（%s）%d回目" % [who, contact_count]
+		contact_cooldown = 1.0
+		model.speed = 0.0
+		print("CONTACT traffic ", who, " at ", model.position, " count=", contact_count)
 
 func _resolve_collision() -> void:
 	var d: Dictionary = car_data["dimensions_m"]
@@ -1634,7 +1672,6 @@ func _update_hud() -> void:
 	else:
 		surface_label.text = "路面: %s μ=%.2f" % [surf["name"], model.surface_mu]
 		surface_label.add_theme_color_override("font_color", Color(0.75, 0.78, 0.82))
-	_update_abs_indicator()
 	for g in gear_labels.keys():
 		var gl: Label = gear_labels[g]
 		if g == model.gear():
@@ -1672,9 +1709,6 @@ func _update_hud() -> void:
 			"" if fov_mode == 1 else "（校正値はGで校正にすると反映）",
 			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
 		_layout_hud()
-
-func _update_abs_indicator() -> void:
-	abs_label.modulate.a = 1.0 if model.abs_active or abs_indicator_qa else 0.0
 
 # ---------------------------------------------------------------- scripted drive-through
 
@@ -2209,43 +2243,6 @@ func _run_self_test() -> bool:
 		wet60.step(1.0 / 60.0, 0.0, 1.0, 0.0)
 		wt += 1.0 / 60.0
 	print("brake profile 60km/h wet normal: stop %.2f s, dist %.2f m" % [wt, -wet60.position.z])
-	# ABS indicator on the HUD: lit while ABS cycles (wet asphalt, stomp +
-	# BAS from 60 km/h), never lit in a normal stop on dry asphalt, and off
-	# again once the car has stopped.
-	var hud_model: RefCounted = model
-	for wet_panic in [true, false]:
-		var am: RefCounted = VehicleModelScript.new(car_data)
-		am.brake_pedal = 1.0
-		am.request_shift(1); am.request_shift(1); am.request_shift(1)
-		am.brake_pedal = 0.0
-		am.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt" if wet_panic else "mu_dry_asphalt"])
-		am.surface_wet = wet_panic
-		am.speed = 60.0 / 3.6
-		model = am
-		var lit_frames: int = 0
-		var frames: int = 0
-		while absf(am.speed) > 0.03 and frames < 60 * 12:
-			am.step(1.0 / 60.0, 0.0, 2.0 if wet_panic else 1.0, 0.0)
-			_update_abs_indicator()
-			if abs_label.modulate.a > 0.5:
-				lit_frames += 1
-			frames += 1
-		am.step(1.0 / 60.0, 0.0, 2.0 if wet_panic else 1.0, 0.0)
-		_update_abs_indicator()
-		var lit_at_rest: bool = abs_label.modulate.a > 0.5
-		print("ABS indicator %s: lit %d of %d frames, lit at rest %s" % [
-			"wet panic" if wet_panic else "dry normal", lit_frames, frames, lit_at_rest])
-		if wet_panic and lit_frames < 30:
-			ok = false
-			print("FAIL: ABS indicator did not light in a wet panic stop")
-		if not wet_panic and lit_frames > 0:
-			ok = false
-			print("FAIL: ABS indicator lit in a normal dry stop")
-		if lit_at_rest:
-			ok = false
-			print("FAIL: ABS indicator stayed lit after the car stopped")
-	model = hud_model
-	_update_abs_indicator()
 	# ---- M2: map graph connectivity (every element reachable) ----
 	var reachable: int = course_map.reachable_node_count()
 	print("map graph: %d/%d nodes reachable" % [reachable, course_map.graph_nodes.size()])
@@ -2352,5 +2349,13 @@ func _run_self_test() -> bool:
 			and MIRROR_HUD_SIZE_FACTORS[1][1] < MIRROR_HUD_SIZE_FACTORS[2][1]):
 		ok = false
 		print("FAIL: HUD mirror size mode ordering")
+	# M3 traffic: signals obeyed, following gap kept, parked player
+	# untouched, train passes during crossing warning.
+	var tr: Dictionary = traffic.run_self_test()
+	print("traffic: cars=%d peds=%d cyclists=%d min_gap=%.2fm red_runs=%d player_contacts=%d train_seen=%s" % [
+		tr["cars"], tr["peds"], tr["cyclists"], tr["min_gap_m"], tr["red_runs"], tr["player_contacts"], str(tr["train_seen"])])
+	if float(tr["min_gap_m"]) < 0.5 or int(tr["red_runs"]) > 0 or int(tr["player_contacts"]) > 0 or not bool(tr["train_seen"]):
+		ok = false
+		print("FAIL: M3 traffic self-test")
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok

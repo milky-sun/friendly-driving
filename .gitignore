@@ -10,6 +10,7 @@ target/
 screenshots/
 
 # secrets, and what belongs to one machine; never commit
+data/display_calibration.local.json
 .pii-names.ini
 .pii-names.ini.new
 /.secret/
