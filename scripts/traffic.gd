@@ -26,6 +26,8 @@ var time_s: float = 0.0
 var player_pos: Vector2 = Vector2(9999, 9999)
 var player_heading: float = 0.0
 var player_speed: float = 0.0
+var player_indicator: int = 0  # -1 right, +1 left (for right-turn yielding)
+var yield_events: int = 0  # right-turn yield episodes (self-test)
 var contact_events: int = 0
 var enabled: bool = true  # drive-test (no --traffic) disables all actors
 
@@ -307,13 +309,14 @@ func _build_train() -> void:
 	train_node.visible = false
 
 # ------------------------------------------------------------------ update
-func update_traffic(delta: float, p_pos: Vector2, p_heading: float, p_speed: float) -> void:
+func update_traffic(delta: float, p_pos: Vector2, p_heading: float, p_speed: float, p_indicator: int = 0) -> void:
 	if not enabled:
 		return
 	time_s += delta
 	player_pos = p_pos
 	player_heading = p_heading
 	player_speed = p_speed
+	player_indicator = p_indicator
 	_update_cars(delta)
 	_update_peds(delta)
 	_update_cyclists(delta)
@@ -381,6 +384,54 @@ func _stop_distance_ahead(car: Dictionary) -> float:
 		var along3: float = to_x.dot(fwd)
 		if absf(wrapf(heading, -PI, PI)) < 0.5 and along3 > 0.0 and along3 < 40.0 and absf(pos.x + 81.75) < 3.0:
 			best = minf(best, maxf(along3 - 5.5, 0.0))
+	# Right-turn yielding （右折譲り, 道路交通法第37条：対向直進・左折優先）.
+	# A car intending to turn right at a signal waits for oncoming
+	# straight/left-turning traffic (cars and the player). Opposite
+	# right-turners do not block each other (both may turn together),
+	# which also prevents mutual-yield deadlock. The wait point is
+	# just before the intersection centre, as in real driving: enter
+	# on green, wait, turn when the oncoming lane clears. On yellow
+	# with oncoming stopped, proceed to clear the intersection.
+	car["yielding"] = false
+	if _route_turn(car["pts"], car["s"], 26.0) < -0.45:
+		for sig in SIGNALS:
+			var to_c2: Vector2 = sig["centre"] - pos
+			var along_y: float = to_c2.dot(fwd)
+			var lateral_y: float = absf(to_c2.dot(Vector2(cos(heading), -sin(heading))))
+			if along_y < -1.0 or along_y > 30.0 or lateral_y > 4.5:
+				continue
+			var axis_y: String = "NS" if absf(fwd.y) > absf(fwd.x) else "EW"
+			if course_map.signal_state(axis_y, course_map.map_time, float(sig["offset"])) == "red":
+				continue
+			var blocked: bool = false
+			for other in cars:
+				if other["node"] == car["node"]:
+					continue
+				var o_fwd := Vector2(-sin(float(other["heading"])), -cos(float(other["heading"])))
+				if o_fwd.dot(fwd) > -0.7:
+					continue  # not oncoming
+				var o_to_c: Vector2 = sig["centre"] - other["pos"]
+				var o_along: float = o_to_c.dot(o_fwd)
+				var o_lat: float = absf(o_to_c.dot(Vector2(cos(float(other["heading"])), -sin(float(other["heading"])))))
+				if o_along < -2.0 or o_along > 42.0 or o_lat > 4.5:
+					continue
+				if _route_turn(other["pts"], other["s"], 26.0) < -0.45:
+					continue  # opposite right-turner: turn together
+				# Time for oncoming to clear; stopped far cars do not block.
+				if float(other["speed"]) > 0.6 or o_along < 14.0:
+					blocked = true
+			# Player oncoming (straight unless indicating right).
+			var p_fwd := Vector2(-sin(player_heading), -cos(player_heading))
+			if p_fwd.dot(fwd) < -0.7 and player_indicator != -1:
+				var p_to_c: Vector2 = sig["centre"] - player_pos
+				var p_along: float = p_to_c.dot(p_fwd)
+				var p_lat: float = absf(p_to_c.dot(Vector2(cos(player_heading), -sin(player_heading))))
+				if p_along > -2.0 and p_along < 42.0 and p_lat < 4.5 and (absf(player_speed) > 0.6 or p_along < 14.0):
+					blocked = true
+			if blocked:
+				car["yielding"] = true
+				# Wait point: before centre, past the stop line if entered.
+				best = minf(best, maxf(along_y - 1.2, 0.0))
 	# Pedestrians on/near the road ahead.
 	for ped in peds:
 		var to_ped: Vector2 = ped["pos"] - pos
@@ -415,6 +466,9 @@ func _update_cars(delta: float) -> void:
 		# 2.0 m/s^2 profile) and by the car ahead on the same route.
 		var desired: float = _target_speed_for(car)
 		var stop_d: float = _stop_distance_ahead(car)
+		if bool(car.get("yielding", false)) and not bool(car.get("was_yielding", false)):
+			yield_events += 1
+		car["was_yielding"] = bool(car.get("yielding", false))
 		if stop_d < INF:
 			desired = minf(desired, sqrt(2.0 * 2.0 * maxf(stop_d, 0.0)))
 			if stop_d < 0.35:
@@ -588,6 +642,7 @@ func run_self_test() -> Dictionary:
 	var red_runs: int = 0
 	var was_inside: Dictionary = {}
 	var contacts: int = 0
+	yield_events = 0
 	var start_pos := Vector2(-81.75, 62.0)
 	for step in range(900):
 		update_traffic(0.1, start_pos, 0.0, 0.0)
@@ -628,4 +683,5 @@ func run_self_test() -> Dictionary:
 	enabled = saved_enabled
 	return {"min_gap_m": min_gap, "red_runs": red_runs,
 		"player_contacts": contacts, "train_seen": train_seen,
-		"cars": 12, "peds": peds.size(), "cyclists": cyclists.size()}
+		"cars": 12, "peds": peds.size(), "cyclists": cyclists.size(),
+		"yield_events": yield_events}

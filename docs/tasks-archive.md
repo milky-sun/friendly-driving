@@ -52,3 +52,45 @@
 - body: 共通の仕組みを入れた。台帳（本 file と archive）・`pending-decision/`・`docs/handoff.md`・`CLAUDE.md`・`memory/MEMORY.md`。台帳の道具は `tools/ledger.py`
 - acceptance: ①`CLAUDE.md` から台帳・目録・裁定待ち・handoff・memory に辿れる ②本節が `tasks-archive.md` に移せる形で書かれている
 - SoT: `docs/tasks.md`
+
+### T-000004 この先のコードを誰がどこで書くかを決める
+
+- status: `done`
+- archived: 2026-12-26
+- blockedBy: `—`
+- order: 20
+- origin: `design`
+- body: `DESIGN.md`「未決定」の 1。担当 Agent が主担当で作るか、外部の Agent に頼むかが、2026-12-12 から user の決定待ちのまま。担当 Agent は別の環境から GitHub へ直接 push しており、手元で `run-tasks` を動かすと、同じ main と同じ台帳を 2 か所から変えることになる
+- acceptance: ①誰がどこで実装し、台帳をどちらが変えるかの答えが本タスクに書かれている ②`CLAUDE.md` の「Rules of this project only」にその分担が書かれている
+- SoT: `CLAUDE.md`
+- progress 2026-12-25: 実装の担当と、台帳を変える環境
+- note 2026-12-26: user裁定2026-12-26: ののが今の環境でM3以降を実装し、台帳も変える。CLAUDE.mdに分担を記載
+- progress 2026-12-26: 裁定済み
+- result 2026-12-26: 裁定を本タスクとCLAUDE.mdに記載
+
+### T-000010 M3: ほかの車・歩行者・自転車・踏切の列車を入れる
+
+- status: `done`
+- archived: 2026-12-26
+- blockedBy: `—`
+- order: 80
+- origin: `design`
+- body: `DESIGN.md` の「決まっていること」のほかの車の 2 項目、「歩行者・自転車」、「最初の完成範囲」の交通。踏切の列車は `docs/M2.md` で M3 以降とされている。車線のデータは `scripts/course_map.gd` の道路のグラフ（48 ノード）を使う想定。始めに設計（動きの規則と、性格のパラメータ）を `docs/M3.md` に書き、車・歩行者・自転車・列車の子タスクに分ける。`docs/vision.md` の「周辺の動態感知」（画面の端で動きを示す補助、初期 OFF）も、ここで設計する
+- acceptance: ①`docs/M3.md` に、`DESIGN.md` の交通の各項目と、それを確かめる self-test の名前か目視の手順の対応表がある ②self-test に、信号と一時停止を守る・前の車に追突しない・自車が止まっていれば接触しない、の確認があり、PASS ③台数と密度を変えられる ④列車が踏切の警報に合わせて通る ⑤`--drive-test` が交通なしの設定で PASS
+- SoT: `docs/M3.md`（新しく作る）
+- progress 2026-12-25: 実装の担当が決まってから始める。手元と別の環境の両方で始めないため
+- note 2026-12-26: M3核を実装2026-12-26: scripts/traffic.gd 車/歩行者/自転車/列車、docs/M3.md対応表。self-test PASS(red_runs=0,min_gap=4.49m,contacts=0,train_seen)、drive-test交通なしPASS。右折譲り・遮断機開閉・周辺動態補助は未実装
+- note 2026-12-26: 右折譲り・遮断機開閉・周辺動態補助(F4)実装。self-test PASS yield_events=3 barrier 0/0.47/1/0、drive-test PASS contacts=0。Mac実機確認はT-000008側
+- result 2026-12-26: M3完了: 交通車/歩行者/自転車/列車+右折譲り+遮断機開閉+周辺動態補助F4。self-test PASS(red_runs=0,min_gap=4.49,yield_events=3,train_seen,barrier sequence)、drive-test交通なしPASS contacts=0、密度Y/--traffic。Mac実機はT-000008
+
+### T-000013 ABS作動をHUDに表示する
+
+- status: `done`
+- archived: 2026-12-26
+- blockedBy: `—`
+- order: 65
+- origin: `found`
+- body: vehicle_model.gdのabs_activeは実装済みだがmain.gd未配線。ABS作動中にHUDへ表示する
+- acceptance: ①湿路面で急踏+BASするとABS表示が出る ②乾路面通常制動では出ない ③--self-test PASS
+- SoT: scripts/main.gd
+- result 2026-12-26: ABS HUD表示配線: 作動中は琥珀色ABS作動中、通常は減光ABS。self-test: wet panic=true dry normal=false PASS

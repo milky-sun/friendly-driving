@@ -24,20 +24,6 @@
 - SoT: `.git/config`（git には入らない）
 - progress 2026-12-25: どの名前とメールを設定するか、署名を付けるか
 
-### T-000004 この先のコードを誰がどこで書くかを決める
-
-- status: `done`
-- blockedBy: `—`
-- order: 20
-- origin: `design`
-- body: `DESIGN.md`「未決定」の 1。担当 Agent が主担当で作るか、外部の Agent に頼むかが、2026-12-12 から user の決定待ちのまま。担当 Agent は別の環境から GitHub へ直接 push しており、手元で `run-tasks` を動かすと、同じ main と同じ台帳を 2 か所から変えることになる
-- acceptance: ①誰がどこで実装し、台帳をどちらが変えるかの答えが本タスクに書かれている ②`CLAUDE.md` の「Rules of this project only」にその分担が書かれている
-- SoT: `CLAUDE.md`
-- progress 2026-12-25: 実装の担当と、台帳を変える環境
-- note 2026-12-26: user裁定2026-12-26: ののが今の環境でM3以降を実装し、台帳も変える。CLAUDE.mdに分担を記載
-- progress 2026-12-26: 裁定済み
-- result 2026-12-26: 裁定を本タスクとCLAUDE.mdに記載
-
 ### T-000006 display_calibration.json に個人の画面の値が入り、差分が出続けるのを無くす
 
 - status: `blocked`
@@ -77,22 +63,10 @@
 - SoT: `docs/M2.md`
 - progress 2026-12-25: Mac で運転した感触（確認項目 6 つ）
 
-### T-000010 M3: ほかの車・歩行者・自転車・踏切の列車を入れる
-
-- status: `doing`
-- blockedBy: `—`
-- order: 80
-- origin: `design`
-- body: `DESIGN.md` の「決まっていること」のほかの車の 2 項目、「歩行者・自転車」、「最初の完成範囲」の交通。踏切の列車は `docs/M2.md` で M3 以降とされている。車線のデータは `scripts/course_map.gd` の道路のグラフ（48 ノード）を使う想定。始めに設計（動きの規則と、性格のパラメータ）を `docs/M3.md` に書き、車・歩行者・自転車・列車の子タスクに分ける。`docs/vision.md` の「周辺の動態感知」（画面の端で動きを示す補助、初期 OFF）も、ここで設計する
-- acceptance: ①`docs/M3.md` に、`DESIGN.md` の交通の各項目と、それを確かめる self-test の名前か目視の手順の対応表がある ②self-test に、信号と一時停止を守る・前の車に追突しない・自車が止まっていれば接触しない、の確認があり、PASS ③台数と密度を変えられる ④列車が踏切の警報に合わせて通る ⑤`--drive-test` が交通なしの設定で PASS
-- SoT: `docs/M3.md`（新しく作る）
-- progress 2026-12-25: 実装の担当が決まってから始める。手元と別の環境の両方で始めないため
-- note 2026-12-26: M3核を実装2026-12-26: scripts/traffic.gd 車/歩行者/自転車/列車、docs/M3.md対応表。self-test PASS(red_runs=0,min_gap=4.49m,contacts=0,train_seen)、drive-test交通なしPASS。右折譲り・遮断機開閉・周辺動態補助は未実装
-
 ### T-000011 M4: 昼・夕方・夜と、晴れ・曇り・雨を入れる
 
-- status: `blocked`
-- blockedBy: `T-000010`
+- status: `open`
+- blockedBy: `—`
 - order: 90
 - origin: `design`
 - body: `DESIGN.md` の「天候・時間帯」と「最初の完成範囲」。ライトとワイパーの操作を含む。ワイパーのレバーは左（`docs/physics.md`「日本仕様」）。雨の制動には、`docs/physics.md` の `water_depth_mm`（天候の側が設定する想定で用意済み）を使う。`DESIGN.md` の「天候・時間帯」には霧もあるが「最初の完成範囲」には無いので、入れない
@@ -111,16 +85,6 @@
 - acceptance: ①採点の細部の答えが `DESIGN.md` に書かれている ②課題 8 つがそれぞれ始められ、最後まで走ると結果が出る ③減点の項目ごとに、それを 1 回起こすと理由と点が一覧に載ることを確かめる self-test があり、PASS ④使った補助表示が結果に載る ⑤同じ課題をすぐやり直せる
 - SoT: `DESIGN.md`、`docs/M5.md`（新しく作る）
 - progress 2026-12-25: M4 の後に作る。採点の細部の決め方は user の答えを待つ
-
-### T-000013 ABS作動をHUDに表示する
-
-- status: `open`
-- blockedBy: `—`
-- order: 65
-- origin: `found`
-- body: vehicle_model.gdのabs_activeは実装済みだがmain.gd未配線。ABS作動中にHUDへ表示する
-- acceptance: ①湿路面で急踏+BASするとABS表示が出る ②乾路面通常制動では出ない ③--self-test PASS
-- SoT: scripts/main.gd
 
 ### T-000014 雨天の水深water_depth_mmを天候側から設定する
 

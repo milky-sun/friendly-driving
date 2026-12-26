@@ -17,6 +17,7 @@ var graph_nodes: Dictionary = {} # id -> Vector2
 var graph_edges: Array = []      # [id_a, id_b]
 var signal_lamps: Array = []     # {mesh, axis, colour, offset}
 var crossing_lamps: Array = []   # {mesh, phase}
+var crossing_arms: Array = []    # {pivot, dir} barrier arms (M3 animation)
 var road_material: StandardMaterial3D
 var map_time: float = 0.0
 var _road_draw_index: int = 0
@@ -154,6 +155,22 @@ func signal_state(axis: String, t: float, offset: float) -> String:
 			return "yellow"
 		return "red"
 
+## Barrier arm lowering fraction 0 (raised) .. 1 (horizontal).
+## Real sequence: warning lamps/bell start, arms lower over a few
+## seconds, stay down while the train passes, rise after it clears.
+## Cycle: warning at phase 16, train at the crossing ~21.9, lamps
+## stop at 24. Arms lower 16.3-18.8, hold, rise 23.2-25.2 (wrap).
+func barrier_fraction_at(t: float) -> float:
+	var phase: float = fmod(t, CROSSING_CYCLE_S)
+	var q: float = phase if phase >= 16.0 else phase + CROSSING_CYCLE_S
+	if q < 16.3 or q >= 25.2:
+		return 0.0
+	if q < 18.8:
+		return smoothstep(16.3, 18.8, q)
+	if q < 23.2:
+		return 1.0
+	return 1.0 - smoothstep(23.2, 25.2, q)
+
 func crossing_active(t: float) -> bool:
 	# Flashing for the last 8 s of each 24 s cycle (train approaching).
 	# No train yet (M3+); the lights/bell visual cycle is the M2 placeholder.
@@ -172,6 +189,10 @@ func update_map(delta: float) -> void:
 		var on: bool = active and (blink == (lamp["phase"] == 0))
 		(lamp["mesh"] as MeshInstance3D).material_override = \
 			unshaded(Color(1.0, 0.08, 0.08) if on else Color(0.3, 0.04, 0.04))
+	var frac: float = barrier_fraction_at(map_time)
+	for arm in crossing_arms:
+		# Raised 80 deg -> horizontal across the approach lane.
+		(arm["pivot"] as Node3D).rotation.z = float(arm["dir"]) * deg_to_rad(80.0) * (1.0 - frac)
 
 # ------------------------------------------------------------------ queries
 
@@ -1133,12 +1154,20 @@ func _build_crossing() -> void:
 			lamp.position = Vector3(-0.28 + float(i) * 0.56, -0.55, -0.12)
 			holder.add_child(lamp)
 			crossing_lamps.append({"mesh": lamp, "phase": i})
-		# Raised barrier arm (striped), static in M2.
-		var arm := MeshInstance3D.new()
-		var amesh := BoxMesh.new()
-		amesh.size = Vector3(3.6, 0.12, 0.06)
-		amesh.material = unshaded(Color(0.95, 0.85, 0.15))
-		arm.mesh = amesh
-		arm.position = Vector3(1.8, -1.6, 0)
-		arm.rotation.z = deg_to_rad(78.0)
-		holder.add_child(arm)
+		# Barrier arm (遮断桿, yellow/black stripes), animated in M3:
+		# pivot at the pole, arm reaches across the approach lane when
+		# lowered. dir +1 extends east, -1 extends west.
+		var dir: float = 1.0 if pos.x < -80.0 else -1.0
+		var pivot := Node3D.new()
+		pivot.position = Vector3(pos.x, 1.15, pos.y)
+		add_child(pivot)
+		for seg in range(6):
+			var arm := MeshInstance3D.new()
+			var amesh := BoxMesh.new()
+			amesh.size = Vector3(0.62, 0.14, 0.06)
+			amesh.material = unshaded(Color(0.95, 0.8, 0.1) if seg % 2 == 0 else Color(0.08, 0.08, 0.08))
+			arm.mesh = amesh
+			arm.position = Vector3(dir * (0.35 + float(seg) * 0.62), 0, 0)
+			pivot.add_child(arm)
+		pivot.rotation.z = dir * deg_to_rad(80.0)
+		crossing_arms.append({"pivot": pivot, "dir": dir})

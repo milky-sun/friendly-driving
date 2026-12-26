@@ -45,6 +45,10 @@ var blink_time: float = 0.0
 
 var assist_corners: bool = false
 var assist_path: bool = false
+var assist_peripheral: bool = false  # F4: peripheral motion cue (training aid, off by default)
+var peripheral_left: ColorRect
+var peripheral_right: ColorRect
+var abs_label: Label
 var overhead_view: bool = false
 var iso_view: bool = false  # QA: exterior iso camera (--iso)
 var mirror_mode: int = 1  # M cycles: 0=physical mirrors only, 1=physical+HUD aid, 2=off
@@ -228,6 +232,8 @@ func _ready() -> void:
 	if "--assists" in OS.get_cmdline_user_args():
 		assist_corners = true
 		assist_path = true
+	if "--peripheral-assist" in OS.get_cmdline_user_args():
+		assist_peripheral = true
 		hold_demo_steering = true
 	if "--look-down" in OS.get_cmdline_user_args():
 		head_pitch = deg_to_rad(-30.0)
@@ -1116,6 +1122,19 @@ func _build_hud() -> void:
 	vignette_rect.material = smat
 	vignette_rect.visible = false
 	vig_layer.add_child(vignette_rect)
+	# Peripheral motion cue bars (F4, training aid, off by default):
+	# screen-edge glow on the side where a moving actor is in the
+	# peripheral field (bearing 50-140 deg), compensating for the
+	# small screen's missing peripheral vision (docs/vision.md).
+	for side in range(2):
+		var bar := ColorRect.new()
+		bar.color = Color(1.0, 0.75, 0.2, 0.0)
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vig_layer.add_child(bar)
+		if side == 0:
+			peripheral_left = bar
+		else:
+			peripheral_right = bar
 	var layer := CanvasLayer.new()
 	layer.layer = 3
 	add_child(layer)
@@ -1138,6 +1157,12 @@ func _build_hud() -> void:
 	surface_label = Label.new()
 	surface_label.add_theme_font_size_override("font_size", 26)
 	vbox.add_child(surface_label)
+	# ABS telltale (T-000013): amber while ABS is cycling, dim otherwise,
+	# like a cluster lamp. Text form so it reads at any window size.
+	abs_label = Label.new()
+	abs_label.text = "ABS"
+	abs_label.add_theme_font_size_override("font_size", 30)
+	vbox.add_child(abs_label)
 	hud_label = Label.new()
 	hud_label.text = "ハンドル 0° 舵角 0.0°\nアクセル 0% ブレーキ 0%\n補助 四隅:off 予測進路:off 俯瞰:off"
 	hud_label.add_theme_font_size_override("font_size", 22)
@@ -1159,7 +1184,7 @@ func _build_hud() -> void:
 S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
 クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
-F1四隅 F2進路 F3俯瞰  I/K・U/J シート
+F1四隅 F2進路 F3俯瞰 F4周辺動態補助  I/K・U/J シート
 C校正 G視野 N減光 V路面切替 Y交通量 Mミラー表示 Bミラー大きさ\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
@@ -1185,6 +1210,11 @@ func _layout_hud() -> void:
 	if size.x < 100.0:
 		size = Vector2(1280, 720)
 	var u: float = clampf(size.y / 720.0, 0.75, 2.2)
+	if peripheral_left:
+		peripheral_left.position = Vector2(0, size.y * 0.22)
+		peripheral_left.size = Vector2(14 * u, size.y * 0.56)
+		peripheral_right.position = Vector2(size.x - 14 * u, size.y * 0.22)
+		peripheral_right.size = Vector2(14 * u, size.y * 0.56)
 	var dash_top: float = size.y * 0.55
 	var help_bottom: float = 16 * u
 	if hud_panels.size() >= 2:
@@ -1380,6 +1410,9 @@ func _input(event: InputEvent) -> void:
 				assist_corners = not assist_corners
 			KEY_F2:
 				assist_path = not assist_path
+			KEY_F4:
+				assist_peripheral = not assist_peripheral
+				model.last_shift_message = "周辺動態補助: %s（訓練補助）" % ("ON" if assist_peripheral else "off")
 			KEY_F3:
 				overhead_view = not overhead_view
 				overhead_camera.current = overhead_view
@@ -1498,11 +1531,11 @@ func _process(delta: float) -> void:
 			model.parking_brake = bool(inp.get("parking", false))
 			_step_model(1.0 / 60.0, inp["throttle"], inp["brake"], inp["steer"])
 		course_map.update_map(16.0 / 60.0)
-		traffic.update_traffic(16.0 / 60.0, Vector2(model.position.x, model.position.z), model.heading, model.speed)
+		traffic.update_traffic(16.0 / 60.0, Vector2(model.position.x, model.position.z), model.heading, model.speed, indicator)
 	else:
 		_step_model(delta, throttle, brake, steer)
 		course_map.update_map(delta)
-		traffic.update_traffic(delta, Vector2(model.position.x, model.position.z), model.heading, model.speed)
+		traffic.update_traffic(delta, Vector2(model.position.x, model.position.z), model.heading, model.speed, indicator)
 	_check_traffic_contact()
 	contact_cooldown = maxf(contact_cooldown - delta, 0.0)
 	if hold_demo_steering:
@@ -1646,6 +1679,43 @@ func _update_lamps() -> void:
 	for lamp in brake_lamps:
 		lamp.material_override = unshaded(brake_color)
 
+func _update_peripheral_cues() -> void:
+	# Training aid only: glow at the screen edge on the side of a
+	# moving actor in the peripheral bearing band (50-140 deg from
+	# forward, within 28 m). Strength by closeness. Never on by
+	# default; recorded as assist use like the other aids.
+	if not peripheral_left:
+		return
+	var left_a: float = 0.0
+	var right_a: float = 0.0
+	if assist_peripheral and traffic:
+		var p_pos := Vector2(model.position.x, model.position.z)
+		var actors: Array = []
+		for i in range(mini(traffic.density, traffic.cars.size())):
+			actors.append([traffic.cars[i]["pos"], float(traffic.cars[i]["speed"])])
+		for ped in traffic.peds:
+			actors.append([ped["pos"], float(ped["speed"])])
+		for cyc in traffic.cyclists:
+			actors.append([cyc["pos"], float(cyc["speed"])])
+		for a in actors:
+			if float(a[1]) < 0.4:
+				continue
+			var v: Vector2 = a[0] - p_pos
+			var dist: float = v.length()
+			if dist < 2.0 or dist > 28.0:
+				continue
+			var bearing: float = atan2(-v.x, -v.y)
+			var rel: float = absf(rad_to_deg(wrapf(bearing - model.heading, -PI, PI)))
+			if rel < 50.0 or rel > 140.0:
+				continue
+			var strength: float = clampf(1.0 - dist / 28.0, 0.15, 0.85)
+			if wrapf(bearing - model.heading, -PI, PI) > 0.0:
+				left_a = maxf(left_a, strength)
+			else:
+				right_a = maxf(right_a, strength)
+	peripheral_left.color = Color(1.0, 0.75, 0.2, left_a * 0.55)
+	peripheral_right.color = Color(1.0, 0.75, 0.2, right_a * 0.55)
+
 func _update_hud() -> void:
 	var kmh: float = model.speed * 3.6
 	if vignette_rect:
@@ -1654,6 +1724,14 @@ func _update_hud() -> void:
 			# Attention cue only: grows from 40 km/h, capped subtle.
 			var strength: float = clampf((absf(kmh) - 40.0) / 80.0, 0.0, 1.0) * 0.38
 			(vignette_rect.material as ShaderMaterial).set_shader_parameter("strength", strength)
+	if abs_label:
+		if model.abs_active:
+			abs_label.add_theme_color_override("font_color", Color(1.0, 0.72, 0.1))
+			abs_label.text = "ABS 作動中"
+		else:
+			abs_label.add_theme_color_override("font_color", Color(0.4, 0.42, 0.45))
+			abs_label.text = "ABS"
+	_update_peripheral_cues()
 	speed_label.text = "%.0f km/h" % absf(kmh)
 	# Cluster: speed needle sweeps 120 deg (0 km/h, lower-left) to -120 deg
 	# (180 km/h, lower-right); tach needle follows throttle/creep roughly.
@@ -1678,10 +1756,11 @@ func _update_hud() -> void:
 			gl.add_theme_color_override("font_color", Color(1.0, 0.75, 0.15))
 		else:
 			gl.add_theme_color_override("font_color", Color(0.55, 0.58, 0.62))
-	var assists: String = "四隅:%s 予測進路:%s 俯瞰:%s" % [
+	var assists: String = "四隅:%s 予測進路:%s 俯瞰:%s 周辺動態:%s" % [
 		"ON" if assist_corners else "off",
 		"ON" if assist_path else "off",
-		"ON" if overhead_view else "off"]
+		"ON" if overhead_view else "off",
+		"ON" if assist_peripheral else "off"]
 	var offroad: float = course_map.offroad_distance(Vector2(model.position.x, model.position.z))
 	hud_label.text = "ハンドル %.0f° 舵角 %.1f°
 アクセル %.0f%% ブレーキ %.0f%%
@@ -2352,8 +2431,37 @@ func _run_self_test() -> bool:
 	# M3 traffic: signals obeyed, following gap kept, parked player
 	# untouched, train passes during crossing warning.
 	var tr: Dictionary = traffic.run_self_test()
-	print("traffic: cars=%d peds=%d cyclists=%d min_gap=%.2fm red_runs=%d player_contacts=%d train_seen=%s" % [
-		tr["cars"], tr["peds"], tr["cyclists"], tr["min_gap_m"], tr["red_runs"], tr["player_contacts"], str(tr["train_seen"])])
+	print("traffic: cars=%d peds=%d cyclists=%d min_gap=%.2fm red_runs=%d player_contacts=%d train_seen=%s yield_events=%d" % [
+		tr["cars"], tr["peds"], tr["cyclists"], tr["min_gap_m"], tr["red_runs"], tr["player_contacts"], str(tr["train_seen"]), int(tr["yield_events"])])
+	# Barrier sequence: raised before warning, down during train pass.
+	var bf: Array[float] = [course_map.barrier_fraction_at(10.0), course_map.barrier_fraction_at(17.5),
+		course_map.barrier_fraction_at(21.9), course_map.barrier_fraction_at(2.0)]
+	print("barrier fraction t=10/17.5/21.9/2: %.2f %.2f %.2f %.2f" % bf)
+	if bf[0] > 0.01 or bf[2] < 0.99 or bf[3] > 0.01:
+		ok = false
+		print("FAIL: barrier sequence")
+	# ABS telltale source: wet panic brake activates ABS, dry normal does not.
+	var am: RefCounted = VehicleModelScript.new(car_data)
+	am.brake_pedal = 1.0
+	am.request_shift(1); am.request_shift(1); am.request_shift(1)
+	am.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt"])
+	am.speed = 40.0 / 3.6
+	var abs_seen: bool = false
+	for i in range(120):
+		am.step(1.0 / 60.0, 0.0, 2.0, 0.0)
+		abs_seen = abs_seen or am.abs_active
+	var dm: RefCounted = VehicleModelScript.new(car_data)
+	dm.brake_pedal = 1.0
+	dm.request_shift(1); dm.request_shift(1); dm.request_shift(1)
+	dm.speed = 40.0 / 3.6
+	var dry_abs: bool = false
+	for i in range(120):
+		dm.step(1.0 / 60.0, 0.0, 1.0, 0.0)
+		dry_abs = dry_abs or dm.abs_active
+	print("ABS wet panic=%s dry normal=%s" % [str(abs_seen), str(dry_abs)])
+	if not abs_seen or dry_abs:
+		ok = false
+		print("FAIL: ABS activation wet/dry")
 	if float(tr["min_gap_m"]) < 0.5 or int(tr["red_runs"]) > 0 or int(tr["player_contacts"]) > 0 or not bool(tr["train_seen"]):
 		ok = false
 		print("FAIL: M3 traffic self-test")
