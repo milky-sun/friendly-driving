@@ -50,6 +50,7 @@
 - SoT: `assets/README.md`
 - progress 2026-12-25: GLB の置き場所と、GLB・Sculta の受け取り方
 - note 2026-12-26: assets/README.mdにSculta入手先(github.com/wrong-nebula/sculta)と版commit bdf8553、CLIのみbuild、GPL分離を明記。GLBはuserへ渡し済み(sienta_class.glb)、commitは手元
+- note 2026-12-26: 2026-12-26 user裁定でassetsをBob生成に差し替え: bndrwe/bob commit 3cf0390 MIT、既存sienta_class.sculta無修正で95パーツwatertight、GLB 192404B。assets/README.md更新、main.gd名称Bob化。Godot import/self-test/drive-test PASS(接触0)。GLBはuserへ再渡し、commitは手元
 
 ### T-000008 M2 と新区画を、user が Mac の実機で確かめる
 

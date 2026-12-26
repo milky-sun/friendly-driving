@@ -1076,10 +1076,10 @@ func _build_car() -> Node3D:
 			wheel_spinners.append(spinner)
 			if axle_fwd > 0.0:
 				front_wheel_pivots.append(pivot)
-	_attach_sculta_exterior(car, [body_mat, body_light, body_seam], box_lamps)
+	_attach_bob_exterior(car, [body_mat, body_light, body_seam], box_lamps)
 	return car
 
-# Sculta GLB (assets/sienta_class.glb, source assets/sienta_class.sculta
+# Bob GLB (assets/sienta_class.glb, source assets/sienta_class.sculta
 # via assets/gen_sienta_class.py) as the exterior visual layer. The GLB
 # is in sim data coordinates (origin = rear-axle centre at ground,
 # x = metres forward, y = up, z = right), so the only transform is the
@@ -1088,14 +1088,14 @@ func _build_car() -> Node3D:
 # Only the GLB lower body + grille/lamps/door detail are shown
 # (prototype finding: GLB upper body is worse than the sim's calibrated
 # cabin; GLB dash too high). The cabin opening is cut into the body
-# loft in Sculta, so no deck buries the interior; sim cabin, A-pillars,
+# loft in the model script, so no deck buries the interior; sim cabin, A-pillars,
 # mirror housings/quads, cluster, steering wheel and
 # steering/spinning wheels stay functional and unblocked from the eye
 # point. Indicator/brake lamp logic is re-pointed at the GLB lamp
 # nodes. Box lower-body/hood meshes (identified by material) are
 # hidden; cabin paint (roof/mirror housings) uses a separate material
 # instance so it survives. --no-glb keeps the old box car.
-func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array) -> void:
+func _attach_bob_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array) -> void:
 	if "--no-glb" in OS.get_cmdline_user_args():
 		return
 	var ps: PackedScene = load("res://assets/sienta_class.glb")
@@ -1103,7 +1103,7 @@ func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array
 		push_warning("sienta_class.glb failed to load; keeping box body")
 		return
 	var glb: Node3D = ps.instantiate()
-	glb.name = "ScultaSienta"
+	glb.name = "BobSienta"
 	glb.rotation_degrees.y = 90.0
 	car.add_child(glb)
 	# Lower body + grille/lamps/door detail only (prototype finding):
@@ -1121,7 +1121,7 @@ func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array
 	for child in glb.get_children():
 		if child.name in hide and child is Node3D:
 			(child as Node3D).visible = false
-	# Functional lamps now live on the GLB (left = +y in Sculta source,
+	# Functional lamps now live on the GLB (left = +y in model script,
 	# which the exporter maps to the car's left). _update_lamps() drives
 	# these via material_override exactly as it did the box lamps.
 	var ind_l := glb.get_node_or_null("indicatorFL")
@@ -1158,7 +1158,7 @@ func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array
 			if mi.mesh != null and mi.mesh.get_surface_count() > 0 \
 					and mi.mesh.surface_get_material(0) in exterior_mats:
 				mi.visible = false
-	print("Sculta exterior attached: ", glb.get_child_count(), " GLB parts")
+	print("Bob exterior attached: ", glb.get_child_count(), " GLB parts")
 
 func _build_cameras() -> void:
 	driver_camera = Camera3D.new()
