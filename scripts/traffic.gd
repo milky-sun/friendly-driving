@@ -28,6 +28,10 @@ var player_heading: float = 0.0
 var player_speed: float = 0.0
 var player_indicator: int = 0  # -1 right, +1 left (for right-turn yielding)
 var yield_events: int = 0  # right-turn yield episodes (self-test)
+var headlights_on: bool = false  # M4: dusk/night/rain
+
+func set_headlights(on: bool) -> void:
+	headlights_on = on
 var contact_events: int = 0
 var enabled: bool = true  # drive-test (no --traffic) disables all actors
 
@@ -194,7 +198,7 @@ func _build_cars() -> void:
 			lamps["ind_f" + key] = box(node, Vector3(side * 0.72, 0.72, -2.01), Vector3(0.28, 0.14, 0.04), unshaded(Color(0.35, 0.2, 0.05)))
 			lamps["ind_r" + key] = box(node, Vector3(side * 0.72, 0.78, 2.01), Vector3(0.28, 0.14, 0.04), unshaded(Color(0.35, 0.2, 0.05)))
 			lamps["brake" + key] = box(node, Vector3(side * 0.45, 0.78, 2.01), Vector3(0.34, 0.14, 0.04), unshaded(Color(0.35, 0.05, 0.05)))
-			box(node, Vector3(side * 0.45, 0.72, -2.01), Vector3(0.4, 0.16, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
+			lamps["head" + key] = box(node, Vector3(side * 0.45, 0.72, -2.01), Vector3(0.4, 0.16, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
 		var car: Dictionary = {
 			"node": node, "pts": pts, "length": length,
 			"s": length * float(i / routes.size()) / 4.0 + rng.randf_range(0.0, 8.0),
@@ -539,8 +543,9 @@ func _update_car_nodes(_delta: float) -> void:
 			var ind_c: Color = Color(1.0, 0.62, 0.08) if ind_on else Color(0.35, 0.2, 0.05)
 			(lamps["ind_f" + key] as MeshInstance3D).material_override = unshaded(ind_c)
 			(lamps["ind_r" + key] as MeshInstance3D).material_override = unshaded(ind_c)
-			var brake_c: Color = Color(1.0, 0.1, 0.1) if bool(car["braking"]) else Color(0.35, 0.05, 0.05)
+			var brake_c: Color = Color(1.0, 0.1, 0.1) if bool(car["braking"]) else (Color(0.75, 0.08, 0.08) if headlights_on else Color(0.35, 0.05, 0.05))
 			(lamps["brake" + key] as MeshInstance3D).material_override = unshaded(brake_c)
+			(lamps["head" + key] as MeshInstance3D).material_override = unshaded(Color(1.0, 0.97, 0.85) if headlights_on else Color(0.55, 0.57, 0.52))
 
 func _update_peds(delta: float) -> void:
 	for ped in peds:

@@ -94,3 +94,29 @@
 - acceptance: ①湿路面で急踏+BASするとABS表示が出る ②乾路面通常制動では出ない ③--self-test PASS
 - SoT: scripts/main.gd
 - result 2026-12-26: ABS HUD表示配線: 作動中は琥珀色ABS作動中、通常は減光ABS。self-test: wet panic=true dry normal=false PASS
+
+### T-000011 M4: 昼・夕方・夜と、晴れ・曇り・雨を入れる
+
+- status: `done`
+- archived: 2026-12-26
+- blockedBy: `—`
+- order: 90
+- origin: `design`
+- body: `DESIGN.md` の「天候・時間帯」と「最初の完成範囲」。ライトとワイパーの操作を含む。ワイパーのレバーは左（`docs/physics.md`「日本仕様」）。雨の制動には、`docs/physics.md` の `water_depth_mm`（天候の側が設定する想定で用意済み）を使う。`DESIGN.md` の「天候・時間帯」には霧もあるが「最初の完成範囲」には無いので、入れない
+- acceptance: ①時間帯 3 つ × 天候 3 つの 9 通りを出発前に選べ、9 枚のスクリーンショットで路面・白線・信号が見分けられる ②雨を選ぶと、drive-test の 40 km/h からの制動距離が晴れより長い ③ライトとワイパーを操作でき、`README.md` の操作の表に載っている ④`--self-test` が PASS
+- SoT: `docs/M4.md`（新しく作る）
+- progress 2026-12-25: `DESIGN.md` の制作の段階の順。対向車のライトなど、M3 の車が前提のものがある
+- note 2026-12-26: M4実装: O時間帯/P天候/;ライト/'ワイパー(左レバー)、雨で水深1.2mm(T-000014配線)、街灯・他車ライト、docs/M4.md。self-test PASS、9通りスクショ screenshots/m4/
+- result 2026-12-26: M4実装完了 docs/M4.md、9通りスクショ、self/drive PASS
+
+### T-000014 雨天の水深water_depth_mmを天候側から設定する
+
+- status: `done`
+- archived: 2026-12-26
+- blockedBy: `—`
+- order: 95
+- origin: `found`
+- body: physics.mdのwater_depth_mmは用意済み（既定0.5mm）。M4天候実装時に雨の強さから設定する配線
+- acceptance: ①雨選択でwater_depth_mmが0.5mm超になる ②drive-test 40km/h制動距離が晴れより長い ③--self-test PASS
+- SoT: docs/physics.md
+- result 2026-12-26: 雨選択でwater_depth_mm 0.5→1.2mm、40km/h制動 晴れ8.55m→雨15.58m、self-test PASS

@@ -63,21 +63,10 @@
 - SoT: `docs/M2.md`
 - progress 2026-12-25: Mac で運転した感触（確認項目 6 つ）
 
-### T-000011 M4: 昼・夕方・夜と、晴れ・曇り・雨を入れる
-
-- status: `open`
-- blockedBy: `—`
-- order: 90
-- origin: `design`
-- body: `DESIGN.md` の「天候・時間帯」と「最初の完成範囲」。ライトとワイパーの操作を含む。ワイパーのレバーは左（`docs/physics.md`「日本仕様」）。雨の制動には、`docs/physics.md` の `water_depth_mm`（天候の側が設定する想定で用意済み）を使う。`DESIGN.md` の「天候・時間帯」には霧もあるが「最初の完成範囲」には無いので、入れない
-- acceptance: ①時間帯 3 つ × 天候 3 つの 9 通りを出発前に選べ、9 枚のスクリーンショットで路面・白線・信号が見分けられる ②雨を選ぶと、drive-test の 40 km/h からの制動距離が晴れより長い ③ライトとワイパーを操作でき、`README.md` の操作の表に載っている ④`--self-test` が PASS
-- SoT: `docs/M4.md`（新しく作る）
-- progress 2026-12-25: `DESIGN.md` の制作の段階の順。対向車のライトなど、M3 の車が前提のものがある
-
 ### T-000012 M5: 教習課題・採点・振り返りを入れる
 
 - status: `blocked`
-- blockedBy: `T-000011` `user`
+- blockedBy: `user`
 - pending: `T-000012-1.md`
 - order: 100
 - origin: `design`
@@ -85,16 +74,6 @@
 - acceptance: ①採点の細部の答えが `DESIGN.md` に書かれている ②課題 8 つがそれぞれ始められ、最後まで走ると結果が出る ③減点の項目ごとに、それを 1 回起こすと理由と点が一覧に載ることを確かめる self-test があり、PASS ④使った補助表示が結果に載る ⑤同じ課題をすぐやり直せる
 - SoT: `DESIGN.md`、`docs/M5.md`（新しく作る）
 - progress 2026-12-25: M4 の後に作る。採点の細部の決め方は user の答えを待つ
-
-### T-000014 雨天の水深water_depth_mmを天候側から設定する
-
-- status: `open`
-- blockedBy: `—`
-- order: 95
-- origin: `found`
-- body: physics.mdのwater_depth_mmは用意済み（既定0.5mm）。M4天候実装時に雨の強さから設定する配線
-- acceptance: ①雨選択でwater_depth_mmが0.5mm超になる ②drive-test 40km/h制動距離が晴れより長い ③--self-test PASS
-- SoT: docs/physics.md
 
 ### T-000015 タイヤ温度tire_temp_cの冷間スタートを課題化する
 

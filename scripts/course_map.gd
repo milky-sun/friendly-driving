@@ -18,6 +18,7 @@ var graph_edges: Array = []      # [id_a, id_b]
 var signal_lamps: Array = []     # {mesh, axis, colour, offset}
 var crossing_lamps: Array = []   # {mesh, phase}
 var crossing_arms: Array = []    # {pivot, dir} barrier arms (M3 animation)
+var street_lamp_lights: Array = []  # OmniLight3D, M4 dusk/night
 var road_material: StandardMaterial3D
 var map_time: float = 0.0
 var _road_draw_index: int = 0
@@ -947,6 +948,19 @@ func _street_light(pos: Vector2, arm_dir: Vector2) -> void:
 	var tip: Vector2 = pos + arm_dir * 1.6
 	ground_strip(pos, tip, 0.1, 5.5, mat(Color(0.35, 0.37, 0.4), 0.5))
 	sphere(Vector3(tip.x, 5.45, tip.y), 0.2, unshaded(Color(1.0, 0.95, 0.8)))
+	# M4: real light source, off by day (main.gd sets energy by time of day).
+	var omni := OmniLight3D.new()
+	omni.position = Vector3(tip.x, 5.3, tip.y)
+	omni.light_color = Color(1.0, 0.88, 0.66)
+	omni.light_energy = 0.0
+	omni.omni_range = 20.0
+	omni.shadow_enabled = false
+	add_child(omni)
+	street_lamp_lights.append(omni)
+
+func set_street_lamps(energy: float) -> void:
+	for omni in street_lamp_lights:
+		(omni as OmniLight3D).light_energy = energy
 
 ## Parked car block on street (scale reference, collidable). heading = car heading.
 func _parked_car(pos: Vector2, heading: float, colour: Color) -> void:

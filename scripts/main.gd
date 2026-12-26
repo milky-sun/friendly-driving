@@ -131,6 +131,28 @@ var dry_brake_dist: float = 0.0
 var wet_brake_dist: float = 0.0
 var brake_stage: int = 0
 
+# M4: time of day / weather / lights / wipers (docs/M4.md).
+# O cycles time, P cycles weather, ; cycles lights (right stalk in a real
+# RHD car), ' cycles wipers (LEFT stalk, Japanese convention).
+const TIME_NAMES: Array[String] = ["昼", "夕方", "夜"]
+const WEATHER_NAMES: Array[String] = ["晴れ", "曇り", "雨"]
+const LIGHT_NAMES: Array[String] = ["消灯", "スモール", "ヘッドライト"]
+const WIPER_NAMES: Array[String] = ["停止", "間欠", "低速", "高速"]
+var time_of_day: int = 0  # 0 day, 1 evening, 2 night
+var weather: int = 0      # 0 clear, 1 cloudy, 2 rain
+var light_mode: int = 0   # 0 off, 1 small/position, 2 headlights
+var wiper_mode: int = 0   # 0 off, 1 intermittent, 2 low, 3 high
+var wiper_phase: float = 0.0  # sweep position 0..1 (0 = parked)
+var wiper_rest_s: float = 0.0 # intermittent pause timer
+var env_ref: Environment
+var sun_ref: DirectionalLight3D
+var headlight_spots: Array[SpotLight3D] = []
+var headlamp_meshes: Array[MeshInstance3D] = []
+var wiper_pivots: Array[Node3D] = []
+var rain_particles: CPUParticles3D
+var rain_overlay: ColorRect
+var cabin_lights: Array[OmniLight3D] = []
+
 func _has_traffic_arg() -> bool:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--traffic="):
@@ -212,6 +234,17 @@ func _ready() -> void:
 	_build_hud()
 	_build_mirrors()
 	_apply_surface(0)
+	_build_m4()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--time="):
+			time_of_day = clampi(int(arg.trim_prefix("--time=")), 0, 2)
+		if arg.begins_with("--weather="):
+			weather = clampi(int(arg.trim_prefix("--weather=")), 0, 2)
+		if arg.begins_with("--lights="):
+			light_mode = clampi(int(arg.trim_prefix("--lights=")), 0, 2)
+		if arg.begins_with("--wiper="):
+			wiper_mode = clampi(int(arg.trim_prefix("--wiper=")), 0, 3)
+	_apply_time_weather()
 	_reset_to_start()
 	model.last_shift_message = ""
 	_apply_fov()
@@ -413,16 +446,28 @@ func _build_environment() -> void:
 	e.ambient_light_energy = 0.72
 	env.environment = e
 	add_child(env)
+	env_ref = e
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50.0, -35.0, 0.0)
 	sun.shadow_enabled = true
 	add_child(sun)
+	sun_ref = sun
 
 func _apply_surface(idx: int) -> void:
 	surface_index = wrapi(idx, 0, surfaces.size())
 	var surf: Dictionary = surfaces[surface_index]
 	model.surface_mu = float(surf["mu"])
 	model.surface_wet = surface_index % 2 == 1
+	# M4 rain override (T-000014): rain wets any surface and raises the
+	# water depth above the 0.5 mm reference, so braking lengthens via
+	# the physics water-depth term. Dry weather restores the reference.
+	if weather == 2:
+		model.surface_wet = true
+		if surface_index == 0:
+			model.surface_mu = float(car_data["dynamics"]["mu_wet_asphalt"])
+		model.water_depth_mm = 1.2
+	else:
+		model.water_depth_mm = float(car_data["dynamics"]["water_depth_reference_mm"])
 	if ground_material:
 		ground_material.albedo_color = surf["color"]
 	# Panel already shows the surface; only warn prominently on low-mu surfaces.
@@ -430,6 +475,149 @@ func _apply_surface(idx: int) -> void:
 		model.last_shift_message = "路面: %s（μ=%.2f）制動距離↑" % [surf["name"], model.surface_mu]
 	else:
 		model.last_shift_message = ""
+
+# ---------------------------------------------------------------- M4 weather/time
+
+func _build_m4() -> void:
+	# Headlight beams: two SpotLights at the lamp positions, aimed forward
+	# and slightly down (low beam). Energy set by light_mode.
+	for side in [-1.0, 1.0]:
+		var spot := SpotLight3D.new()
+		spot.position = local_pos(side * 0.55, 0.72, 3.45)
+		spot.rotation_degrees = Vector3(-4.0, 0.0, 0.0)
+		spot.light_color = Color(1.0, 0.96, 0.85)
+		spot.light_energy = 0.0
+		spot.spot_range = 55.0
+		spot.spot_angle = 32.0
+		spot.shadow_enabled = false
+		car_node.add_child(spot)
+		headlight_spots.append(spot)
+	# Animated wipers on the windshield (parked boxes already exist at the
+	# cowl; these pivots sweep the glass). Pivot at glass base, arm up the
+	# raked glass; rotation.z sweeps across.
+	var dark := mat(Color(0.1, 0.1, 0.11), 0.7)
+	for side in [-1.0, 1.0]:
+		var pivot := Node3D.new()
+		pivot.position = local_pos(side * 0.34, 1.04, 2.40)
+		pivot.rotation.x = deg_to_rad(35.0)
+		car_node.add_child(pivot)
+		box(pivot, Vector3(0, 0.24, -0.015), Vector3(0.01, 0.44, 0.008), dark)
+		box(pivot, Vector3(0, 0.38, -0.02), Vector3(0.02, 0.44, 0.01), dark)
+		wiper_pivots.append(pivot)
+	# Rain streaks around the car (CPU particles: llvmpipe-safe).
+	rain_particles = CPUParticles3D.new()
+	rain_particles.amount = 1400
+	rain_particles.lifetime = 0.9
+	rain_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	rain_particles.emission_box_extents = Vector3(22, 1, 22)
+	rain_particles.direction = Vector3(0.12, -1, 0)
+	rain_particles.spread = 2.0
+	rain_particles.initial_velocity_min = 11.0
+	rain_particles.initial_velocity_max = 14.0
+	rain_particles.gravity = Vector3.ZERO
+	rain_particles.scale_amount_min = 0.5
+	rain_particles.scale_amount_max = 1.0
+	var drop := BoxMesh.new()
+	drop.size = Vector3(0.004, 0.28, 0.004)
+	drop.material = unshaded(Color(0.75, 0.82, 0.9, 0.55))
+	rain_particles.mesh = drop
+	rain_particles.position = Vector3(0, 14, 0)
+	rain_particles.emitting = false
+	car_node.add_child(rain_particles)
+	# Windshield droplets overlay: alpha builds in rain, wiper sweep clears.
+	var layer := CanvasLayer.new()
+	layer.layer = 3
+	add_child(layer)
+	rain_overlay = ColorRect.new()
+	rain_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rain_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sh := Shader.new()
+	sh.code = "shader_type canvas_item; uniform float strength : hint_range(0.0, 1.0) = 0.0; float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); } void fragment(){ vec2 g = UV * vec2(90.0, 55.0); vec2 cell = floor(g); float h = hash(cell); vec2 c = fract(g) - vec2(0.3 + 0.4 * hash(cell + 7.0), 0.3 + 0.4 * hash(cell + 13.0)); float d = length(c); float drop = smoothstep(0.16, 0.05, d) * step(0.55, h); COLOR = vec4(vec3(0.85, 0.9, 0.95), drop * strength * 0.5); }"
+	var sm := ShaderMaterial.new()
+	sm.shader = sh
+	rain_overlay.material = sm
+	rain_overlay.visible = false
+	layer.add_child(rain_overlay)
+
+func _apply_time_weather() -> void:
+	# Sky / sun / ambient per time x weather. Evening sun is low and warm
+	# (west glare), night is dark blue with street lamps + headlights
+	# carrying visibility; rain/cloud flatten and darken, fog shortens
+	# sight distance (markings/signals must still read: acceptance 1).
+	var sky: Array = [Color(0.45, 0.62, 0.8), Color(0.85, 0.55, 0.35), Color(0.03, 0.05, 0.1)]
+	var amb: Array = [Color(0.75, 0.8, 0.85), Color(0.7, 0.55, 0.45), Color(0.25, 0.3, 0.42)]
+	var amb_e: Array = [0.72, 0.5, 0.2]
+	var sun_e: Array = [1.0, 0.75, 0.06]
+	var sun_rot: Array = [Vector3(-50, -35, 0), Vector3(-12, -95, 0), Vector3(-40, 60, 0)]
+	var sun_col: Array = [Color(1, 0.98, 0.92), Color(1, 0.62, 0.38), Color(0.6, 0.7, 0.9)]
+	var c: Color = sky[time_of_day]
+	var a: Color = amb[time_of_day]
+	var se: float = sun_e[time_of_day]
+	var ae: float = amb_e[time_of_day]
+	if weather == 1:  # cloudy: grey, flat
+		c = c.lerp(Color(0.55, 0.58, 0.62), 0.65)
+		se *= 0.45
+		ae *= 0.9
+	elif weather == 2:  # rain: darker grey-blue
+		c = c.lerp(Color(0.32, 0.38, 0.45), 0.7)
+		se *= 0.3
+		ae *= 0.8
+	if time_of_day == 2:
+		c = c.darkened(0.55)
+	env_ref.background_color = c
+	env_ref.ambient_light_color = a
+	env_ref.ambient_light_energy = ae
+	env_ref.fog_enabled = weather > 0 or time_of_day == 2
+	env_ref.fog_light_color = c.darkened(0.45) if time_of_day == 2 else c
+	env_ref.fog_density = [0.0, 0.0022, 0.0055][weather] + (0.0012 if time_of_day == 2 else 0.0)
+	sun_ref.rotation_degrees = sun_rot[time_of_day]
+	sun_ref.light_energy = se
+	sun_ref.light_color = sun_col[time_of_day]
+	sun_ref.shadow_enabled = time_of_day != 2 and weather == 0
+	course_map.set_street_lamps([0.0, 0.7, 1.6][time_of_day])
+	traffic.set_headlights(time_of_day > 0 or weather == 2)
+	for cl in cabin_lights:
+		cl.light_energy = [0.55, 0.35, 0.22][time_of_day]
+	rain_particles.emitting = weather == 2
+	rain_overlay.visible = weather == 2
+	_apply_surface(surface_index)
+	_apply_lights()
+
+func _apply_lights() -> void:
+	var beam: float = [0.0, 0.0, 5.0][light_mode]
+	if time_of_day == 0 and weather == 0:
+		beam *= 0.35  # daytime running: beam barely visible, as in reality
+	for spot in headlight_spots:
+		spot.light_energy = beam
+	var lamp_c: Color = [Color(0.55, 0.57, 0.52), Color(0.95, 0.9, 0.7), Color(1.0, 0.97, 0.85)][light_mode]
+	for lamp in headlamp_meshes:
+		lamp.material_override = unshaded(lamp_c)
+
+func _update_wipers(delta: float) -> void:
+	# Sweep rates like a real wiper: intermittent one sweep per ~5 s,
+	# low ~45 sweeps/min, high ~70/min. Phase 0..1 = out and back.
+	if wiper_mode == 0:
+		wiper_phase = move_toward(wiper_phase, 0.0, delta * 1.6)
+	else:
+		var rate: float = [0.0, 0.75, 0.75, 1.17][wiper_mode]  # sweeps per second
+		if wiper_mode == 1 and wiper_phase == 0.0:
+			wiper_rest_s += delta
+			if wiper_rest_s < 4.0:
+				rate = 0.0
+			else:
+				wiper_rest_s = 0.0
+				wiper_phase = 0.001
+		wiper_phase = fmod(wiper_phase + delta * rate, 1.0)
+	var sweep: float = sin(wiper_phase * PI)  # 0 parked, 1 top of sweep
+	for i in range(wiper_pivots.size()):
+		var side: float = -1.0 if i == 0 else 1.0
+		wiper_pivots[i].rotation.z = side * deg_to_rad(84.0) * (1.0 - sweep) - side * deg_to_rad(4.0)
+	if rain_overlay and rain_overlay.visible:
+		# Droplets: build up in rain, each sweep clears most of them.
+		var cleared: float = 0.25 if wiper_mode > 0 else 1.0
+		var strength: float = cleared + (1.0 - cleared) * (1.0 - sweep) * 0.6
+		(rain_overlay.material as ShaderMaterial).set_shader_parameter("strength", strength)
+
 
 func _reset_to_start() -> void:
 	model.reset()
@@ -844,6 +1032,7 @@ func _build_car() -> Node3D:
 		cabin_light.omni_range = 3.2
 		cabin_light.shadow_enabled = false
 		car.add_child(cabin_light)
+		cabin_lights.append(cabin_light)
 	# Mirror housings (the actual mirror images are SubViewport cameras, see _build_mirrors).
 	box(car, local_pos(0, 1.48, 2.02), Vector3(0.24, 0.07, 0.03), dark)
 	for side in [-1.0, 1.0]:
@@ -864,6 +1053,7 @@ func _build_car() -> Node3D:
 		var head_box := box(car, local_pos(side * (width * 0.5 - 0.32), 0.72, front_bumper - 0.02),
 			Vector3(0.3, 0.12, 0.04), unshaded(Color(0.9, 0.92, 0.85)))
 		box_lamps.append(head_box)
+		headlamp_meshes.append(head_box)
 		var brake := box(car, local_pos(side * (width * 0.5 - 0.38), 0.92, -rear_over + 0.02),
 			Vector3(0.26, 0.11, 0.04), unshaded(Color(0.4, 0.05, 0.05)))
 		brake_lamps.append(brake)
@@ -938,6 +1128,10 @@ func _attach_sculta_exterior(car: Node3D, exterior_mats: Array, box_lamps: Array
 	var ind_r := glb.get_node_or_null("indicatorFR")
 	var ind_rl := glb.get_node_or_null("indicatorRL")
 	var ind_rr := glb.get_node_or_null("indicatorRR")
+	var head_l := glb.get_node_or_null("headL")
+	var head_r := glb.get_node_or_null("headR")
+	if head_l != null and head_r != null:
+		headlamp_meshes = [head_l, head_r]
 	var brk_l := glb.get_node_or_null("brakeL")
 	var brk_r := glb.get_node_or_null("brakeR")
 	for old in box_lamps:
@@ -1185,7 +1379,8 @@ S+F: D方向  S+R: P方向  Q/E ウインカー
 X ハザード  Space サイドブレーキ
 クリック→マウス首振り(Esc解除)\n[ ] クイックルック(短押し45°/長押し90°)
 F1四隅 F2進路 F3俯瞰 F4周辺動態補助  I/K・U/J シート
-C校正 G視野 N減光 V路面切替 Y交通量 Mミラー表示 Bミラー大きさ\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
+C校正 G視野 N減光 V路面 Y交通量 Mミラー Bミラー大きさ
+O時間帯 P天候 ;ライト 'ワイパー（左レバー）\n1/2/3ミラー選択(左/ルーム/右) Shift+矢印で角度 0リセット\nL自動復帰 Hヘルプ Tリセット"
 	help_panel.add_child(help_label)
 	# Centre-bottom message (shift refusals etc).
 	message_label = Label.new()
@@ -1448,6 +1643,22 @@ func _input(event: InputEvent) -> void:
 				head_pitch = deg_to_rad(-11.0)
 			KEY_V:
 				_apply_surface(surface_index + 1)
+			KEY_O:
+				time_of_day = (time_of_day + 1) % 3
+				_apply_time_weather()
+				model.last_shift_message = "時間帯: %s（天候: %s）" % [TIME_NAMES[time_of_day], WEATHER_NAMES[weather]]
+			KEY_P:
+				weather = (weather + 1) % 3
+				_apply_time_weather()
+				model.last_shift_message = "天候: %s（時間帯: %s）%s" % [WEATHER_NAMES[weather], TIME_NAMES[time_of_day], " 路面湿・水深%.1fmm" % model.water_depth_mm if weather == 2 else ""]
+			KEY_SEMICOLON:
+				light_mode = (light_mode + 1) % 3
+				_apply_lights()
+				model.last_shift_message = "ライト: %s" % LIGHT_NAMES[light_mode]
+			KEY_APOSTROPHE:
+				wiper_mode = (wiper_mode + 1) % 4
+				wiper_rest_s = 0.0
+				model.last_shift_message = "ワイパー（左レバー）: %s" % WIPER_NAMES[wiper_mode]
 			KEY_Y:
 				var presets: Array[int] = [0, 4, 8, 12, 16]
 				var idx: int = presets.find(traffic_density)
@@ -1566,6 +1777,7 @@ func _process(delta: float) -> void:
 	_update_mirrors()
 	_update_assists()
 	_update_lamps()
+	_update_wipers(delta)
 	_update_hud()
 	frame_count += 1
 	if frame_count == 3:
@@ -1675,7 +1887,7 @@ func _update_lamps() -> void:
 		var color := Color(1.0, 0.6, 0.05) if (active and blink_on) else Color(0.45, 0.25, 0.05)
 		for lamp in indicator_lamps[key]:
 			(lamp as MeshInstance3D).material_override = unshaded(color)
-	var brake_color := Color(1.0, 0.1, 0.1) if model.brake_pedal > 0.05 else Color(0.4, 0.05, 0.05)
+	var brake_color := Color(1.0, 0.1, 0.1) if model.brake_pedal > 0.05 else (Color(0.75, 0.08, 0.08) if light_mode > 0 else Color(0.4, 0.05, 0.05))
 	for lamp in brake_lamps:
 		lamp.material_override = unshaded(brake_color)
 
@@ -1744,11 +1956,15 @@ func _update_hud() -> void:
 		cluster_speed_label.text = "%.0f" % absf(kmh)
 	# Surface state, prominent: wet must be unmistakable (braking differs a lot).
 	var surf: Dictionary = surfaces[surface_index]
+	var surf_name: String = surf["name"]
+	if weather == 2 and surface_index == 0:
+		surf_name = "アスファルト・湿（雨）"
+	surface_label.text = "%s・%s　" % [TIME_NAMES[time_of_day], WEATHER_NAMES[weather]]
 	if model.surface_mu < 0.6:
-		surface_label.text = "路面: %s μ=%.2f（制動距離↑）" % [surf["name"], model.surface_mu]
+		surface_label.text += "路面: %s μ=%.2f（制動距離↑）" % [surf_name, model.surface_mu]
 		surface_label.add_theme_color_override("font_color", Color(0.45, 0.8, 1.0))
 	else:
-		surface_label.text = "路面: %s μ=%.2f" % [surf["name"], model.surface_mu]
+		surface_label.text += "路面: %s μ=%.2f" % [surf_name, model.surface_mu]
 		surface_label.add_theme_color_override("font_color", Color(0.75, 0.78, 0.82))
 	for g in gear_labels.keys():
 		var gl: Label = gear_labels[g]
@@ -2465,5 +2681,56 @@ func _run_self_test() -> bool:
 	if float(tr["min_gap_m"]) < 0.5 or int(tr["red_runs"]) > 0 or int(tr["player_contacts"]) > 0 or not bool(tr["train_seen"]):
 		ok = false
 		print("FAIL: M3 traffic self-test")
+	# M4: 9 time x weather combos apply; rain wets surface, raises water
+	# depth (T-000014) and lengthens 40 km/h braking vs clear.
+	var saved_t: int = time_of_day
+	var saved_w: int = weather
+	for t in range(3):
+		for w in range(3):
+			time_of_day = t
+			weather = w
+			_apply_time_weather()
+			if rain_particles.emitting != (w == 2):
+				ok = false
+				print("FAIL: rain particles t=", t, " w=", w)
+	weather = 2
+	_apply_time_weather()
+	print("rain: wet=%s mu=%.2f water_depth=%.1fmm" % [str(model.surface_wet), model.surface_mu, model.water_depth_mm])
+	if not model.surface_wet or model.water_depth_mm <= 0.5:
+		ok = false
+		print("FAIL: rain must wet surface and raise water depth")
+	var rain_dists: Array[float] = []
+	for w in [0, 2]:
+		weather = w
+		_apply_time_weather()
+		var rm: RefCounted = VehicleModelScript.new(car_data)
+		rm.brake_pedal = 1.0
+		rm.request_shift(1); rm.request_shift(1); rm.request_shift(1)
+		rm.surface_mu = model.surface_mu
+		rm.surface_wet = model.surface_wet
+		rm.water_depth_mm = model.water_depth_mm
+		rm.speed = 40.0 / 3.6
+		var rg: int = 0
+		while absf(rm.speed) > 0.03 and rg < 60 * 20:
+			rm.step(1.0 / 60.0, 0.0, 1.0, 0.0)
+			rg += 1
+		rain_dists.append(-rm.position.z)
+	print("braking 40km/h clear %.2f m rain %.2f m" % rain_dists)
+	if rain_dists[1] < rain_dists[0] * 1.2:
+		ok = false
+		print("FAIL: rain braking must be longer than clear")
+	# Lights + wipers cycle through all modes without error.
+	for lm in range(3):
+		light_mode = lm
+		_apply_lights()
+	for wm in range(4):
+		wiper_mode = wm
+		for i in range(120):
+			_update_wipers(1.0 / 60.0)
+	light_mode = 0
+	wiper_mode = 0
+	time_of_day = saved_t
+	weather = saved_w
+	_apply_time_weather()
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok
