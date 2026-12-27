@@ -120,3 +120,18 @@
 - acceptance: ①雨選択でwater_depth_mmが0.5mm超になる ②drive-test 40km/h制動距離が晴れより長い ③--self-test PASS
 - SoT: docs/physics.md
 - result 2026-12-26: 雨選択でwater_depth_mm 0.5→1.2mm、40km/h制動 晴れ8.55m→雨15.58m、self-test PASS
+
+### T-000012 M5: 教習課題・採点・振り返りを入れる
+
+- status: `done`
+- archived: 2026-12-27
+- blockedBy: `—`
+- order: 100
+- origin: `design`
+- body: `DESIGN.md` の「教習モード」と「最初の完成範囲」。課題は 8 つ（発進と停止、車幅ゲート、左寄せ停止、バック駐車、縦列駐車、狭路のすれ違い、左折、右折と横断歩道）。減点の項目と配点、指示の出し方、振り返りの形は、`DESIGN.md`「未決定」の 2 で、まだ決まっていない
+- acceptance: ①採点の細部の答えが `DESIGN.md` に書かれている ②課題 8 つがそれぞれ始められ、最後まで走ると結果が出る ③減点の項目ごとに、それを 1 回起こすと理由と点が一覧に載ることを確かめる self-test があり、PASS ④使った補助表示が結果に載る ⑤同じ課題をすぐやり直せる
+- SoT: `DESIGN.md`、`docs/M5.md`（新しく作る）
+- progress 2026-12-25: M4 の後に作る。採点の細部の決め方は user の答えを待つ
+- note 2026-12-27: decision: user approved M5 without confirmation 2026-12-28; scoring per docs/M5.md (100pt deduction, 70 pass, abort items as major deduction, assist recorded not deducted)
+- progress 2026-12-27: decision recorded
+- result 2026-12-27: M5: menu, 8 lessons, scoring review + assist record + retry; self-test PASS, lesson-test 8/8, drive-test PASS contacts=0; docs/M5.md

@@ -8,6 +8,7 @@ extends Node3D
 const VehicleModelScript := preload("res://scripts/vehicle_model.gd")
 const CourseMapScript := preload("res://scripts/course_map.gd")
 const TrafficScript := preload("res://scripts/traffic.gd")
+const LessonsScript := preload("res://scripts/lessons.gd")
 # Start pose: school vertical arterial, left lane heading north, level
 # crossing and signal 1 ahead. Rear-axle centre, heading 0 = north.
 const START_POS := Vector3(-81.75, 0.0, 62.0)
@@ -151,6 +152,19 @@ var headlamp_meshes: Array[MeshInstance3D] = []
 var wiper_pivots: Array[Node3D] = []
 var rain_particles: CPUParticles3D
 var rain_overlay: ColorRect
+# M5 lessons/menu (docs/M5.md). Tab menu, 0 free, 1-8 lessons, Enter retry.
+var lesson_engine: RefCounted = LessonsScript.new()
+var menu_open: bool = true
+var lesson_active: bool = false
+var lesson_panel: PanelContainer
+var lesson_label: Label
+var lesson_flags: Dictionary = {}
+var lesson_test: bool = false
+var lesson_test_idx: int = 0
+var lesson_test_time: float = 0.0
+var lesson_test_results: Array = []
+var lesson_test_stage: int = 0
+var lesson_test_single: bool = false
 var cabin_lights: Array[OmniLight3D] = []
 
 func _has_traffic_arg() -> bool:
@@ -247,6 +261,29 @@ func _ready() -> void:
 	_apply_time_weather()
 	_reset_to_start()
 	model.last_shift_message = ""
+	_build_lesson_ui()
+	if "--free" in OS.get_cmdline_user_args() or "--drive-test" in OS.get_cmdline_user_args() or "--self-test" in OS.get_cmdline_user_args() or screenshot_path != "":
+		menu_open = false
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--lesson="):
+			_start_lesson(clampi(int(arg.trim_prefix("--lesson=")), 1, 8))
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--lesson-test="):
+			lesson_test = true
+			lesson_test_single = true
+			menu_open = false
+			traffic.enabled = false
+			traffic.visible = false
+			_start_lesson(clampi(int(arg.trim_prefix("--lesson-test=")), 1, 8))
+	if "--lesson-test" in OS.get_cmdline_user_args():
+		lesson_test = true
+		menu_open = false
+		traffic_density = 0
+		traffic.set_density(0)
+		traffic.enabled = false
+		traffic.visible = false
+		_start_lesson(1)
+	_update_lesson_ui()
 	_apply_fov()
 	_update_car_transform()
 
@@ -342,6 +379,8 @@ func _ready() -> void:
 		if arg.begins_with("--signal-time="):
 			course_map.map_time = float(arg.trim_prefix("--signal-time="))
 			course_map.update_map(0.0)
+	if screenshot_path != "" and not lesson_active and not "--menu" in OS.get_cmdline_user_args():
+		menu_open = false
 	if "--drive-test" in OS.get_cmdline_user_args():
 		drive_test = true
 		for arg in OS.get_cmdline_user_args():
@@ -1586,6 +1625,22 @@ func _input(event: InputEvent) -> void:
 			MIRROR_NAMES[mirror_selected], mirror_yaw_deg[mirror_selected], mirror_pitch_deg[mirror_selected]]
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if menu_open:
+			if event.keycode == KEY_0:
+				menu_open = false
+				lesson_active = false
+				_reset_to_start()
+			elif event.keycode >= KEY_1 and event.keycode <= KEY_8:
+				_start_lesson(event.keycode - KEY_0)
+			_update_lesson_ui()
+			return
+		if event.keycode == KEY_TAB:
+			menu_open = true
+			_update_lesson_ui()
+			return
+		if event.keycode == KEY_ENTER and lesson_active and lesson_engine.finished:
+			_start_lesson(int(lesson_engine.lesson["id"]))
+			return
 		match event.keycode:
 			KEY_ESCAPE:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -1718,6 +1773,16 @@ func _auto_return_step(delta: float) -> void:
 	head_pitch = move_toward(head_pitch, deg_to_rad(-11.0), delta * deg_to_rad(9.0))
 
 func _process(delta: float) -> void:
+	if menu_open and not drive_test:
+		_update_hud()
+		frame_count += 1
+		if screenshot_path != "" and frame_count == 14:
+			var img: Image = get_viewport().get_texture().get_image()
+			if img != null:
+				img.save_png(screenshot_path)
+			print("screenshot saved: ", screenshot_path)
+			get_tree().quit(0)
+		return
 	var shift_held: bool = Input.is_key_pressed(KEY_SHIFT)
 	var throttle: float = 1.0 if (Input.is_key_pressed(KEY_W) or (Input.is_key_pressed(KEY_UP) and not shift_held)) else 0.0
 	# Plain S/Down = normal progressive press; Shift+S = panic stomp, which
@@ -1748,6 +1813,10 @@ func _process(delta: float) -> void:
 		course_map.update_map(delta)
 		traffic.update_traffic(delta, Vector2(model.position.x, model.position.z), model.heading, model.speed, indicator)
 	_check_traffic_contact()
+	if lesson_test:
+		_lesson_test_step(delta)
+	elif lesson_active:
+		_update_lesson(delta)
 	contact_cooldown = maxf(contact_cooldown - delta, 0.0)
 	if hold_demo_steering:
 		model.steering_angle = deg_to_rad(20.0)
@@ -1807,6 +1876,8 @@ func _check_traffic_contact() -> void:
 	var who: String = traffic.player_contact(Vector2(model.position.x, model.position.z))
 	if who != "" and contact_cooldown <= 0.0:
 		contact_count += 1
+		if lesson_active:
+			lesson_engine.deduct("contact", who + "に接触")
 		contact_message = "接触！（%s）%d回目" % [who, contact_count]
 		contact_cooldown = 1.0
 		model.speed = 0.0
@@ -1829,6 +1900,8 @@ func _resolve_collision() -> void:
 			model.speed = 0.0
 		if contact_cooldown <= 0.0:
 			contact_count += 1
+			if lesson_active:
+				lesson_engine.deduct("contact", String(hit["name"]) + "に接触")
 			contact_message = "接触！（%s）%d回目" % [hit["name"], contact_count]
 			contact_cooldown = 1.0
 			print("CONTACT ", hit["name"], " obstacle=", hit["centre"], " at ", model.position, " heading=", rad_to_deg(model.heading), " pen=", hit["penetration"], " push=", hit["push"], " count=", contact_count)
@@ -2004,6 +2077,311 @@ func _update_hud() -> void:
 			"" if fov_mode == 1 else "（校正値はGで校正にすると反映）",
 			display_height_m * 100.0, viewing_distance_m * 100.0, driver_camera.fov, hfov]
 		_layout_hud()
+
+
+# ---------------------------------------------------------------- M5 lessons
+func _build_lesson_ui() -> void:
+	var layer := CanvasLayer.new()
+	layer.layer = 5
+	add_child(layer)
+	lesson_panel = _panel(layer)
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.06, 0.08, 0.88)
+	style.set_corner_radius_all(10)
+	style.content_margin_left = 18
+	style.content_margin_right = 18
+	style.content_margin_top = 14
+	style.content_margin_bottom = 14
+	lesson_panel.add_theme_stylebox_override("panel", style)
+	lesson_label = Label.new()
+	lesson_label.add_theme_font_size_override("font_size", 24)
+	lesson_panel.add_child(lesson_label)
+
+func _menu_text() -> String:
+	var lines: Array[String] = ["friendly-driving メニュー", "0：フリー走行"]
+	for def in LessonsScript.definitions():
+		lines.append("%d：課題「%s」" % [int(def["id"]), String(def["name"])])
+	lines.append("Tab：いつでもメニューに戻る")
+	return "\n".join(lines)
+
+func _update_lesson_ui() -> void:
+	if lesson_panel == null:
+		return
+	lesson_panel.visible = menu_open or lesson_active
+	if menu_open:
+		lesson_label.text = _menu_text()
+	elif lesson_active:
+		if lesson_engine.finished:
+			lesson_label.text = lesson_engine.review_text()
+		else:
+			lesson_label.text = "課題%d「%s」 %d点\n%s\nTab：メニュー" % [
+				int(lesson_engine.lesson["id"]), String(lesson_engine.lesson["name"]),
+				lesson_engine.score(), String(lesson_engine.lesson["instruction"])]
+	lesson_panel.reset_size()
+	var size: Vector2 = get_viewport().get_visible_rect().size
+	if size.x < 100.0:
+		size = Vector2(1280, 720)
+	lesson_panel.position = Vector2((size.x - lesson_panel.size.x) * 0.5,
+		(size.y - lesson_panel.size.y) * 0.5) if (menu_open or lesson_engine.finished) \
+		else Vector2((size.x - lesson_panel.size.x) * 0.5, size.y * 0.16)
+
+func _start_lesson(id: int) -> void:
+	var def: Dictionary = LessonsScript.definitions()[id - 1]
+	lesson_engine.start(def)
+	lesson_active = true
+	menu_open = false
+	lesson_flags.clear()
+	drive_wp_index = 0
+	lesson_test_stage = 0
+	contact_count = 0
+	indicator = 0
+	hazard = false
+	model.reset()
+	var st: Vector2 = def["start"]
+	model.position = Vector3(st.x, 0.0, st.y)
+	model.heading = deg_to_rad(float(def["heading"]))
+	head_yaw = 0.0
+	head_pitch = deg_to_rad(-11.0)
+	_update_car_transform()
+	_update_lesson_ui()
+	print("LESSON start ", id, " ", def["name"])
+
+func _finish_lesson() -> void:
+	if lesson_engine.finished:
+		return
+	# Final-position deductions, judged once at the goal.
+	var def: Dictionary = lesson_engine.lesson
+	var goal: Dictionary = def["goal"]
+	var pos2 := Vector2(model.position.x, model.position.z)
+	if goal["kind"] == "stop_near":
+		var err: float = pos2.distance_to(goal["pos"])
+		if err > 2.0:
+			lesson_engine.deduct("stop_position", "停止目標から%.1fm" % err)
+		if def.has("left_edge_x"):
+			var gap: float = (model.position.x - 0.85) - float(def["left_edge_x"])
+			if gap > 0.8:
+				lesson_engine.deduct("stop_position", "左ラインから%.1fm離れている" % gap)
+			elif gap < 0.05:
+				lesson_engine.deduct("off_course", "左ラインに乗り上げ寸前（間隔%.2fm）" % gap)
+	if goal["kind"] == "park":
+		var perr: float = pos2.distance_to(goal["pos"])
+		var herr: float = absf(rad_to_deg(wrapf(model.heading - deg_to_rad(float(goal["heading"])), -PI, PI)))
+		if perr > 0.8 or herr > 12.0:
+			lesson_engine.deduct("parking_position", "枠中心から%.1fm・角度ずれ%.0f°" % [perr, herr])
+	lesson_engine.finished = true
+	print("LESSON finish ", def["id"], " score=", lesson_engine.score(),
+		" events=", lesson_engine.events.size())
+	_update_lesson_ui()
+
+func _update_lesson(delta: float) -> void:
+	if lesson_engine.finished:
+		return
+	lesson_engine.elapsed_s += delta
+	var def: Dictionary = lesson_engine.lesson
+	var pos2 := Vector2(model.position.x, model.position.z)
+	var kmh: float = absf(model.speed) * 3.6
+	# Assist-use recording (any aid on at any point counts).
+	if assist_corners: lesson_engine.note_assist("四隅マーカー")
+	if assist_path: lesson_engine.note_assist("予測進路")
+	if overhead_view: lesson_engine.note_assist("俯瞰")
+	if assist_peripheral: lesson_engine.note_assist("周辺動態補助")
+	if mirror_mode == 1: lesson_engine.note_assist("HUDミラー補助")
+	# Head-check tracking: looking >30 deg either side counts as a check.
+	if absf(head_yaw) > deg_to_rad(30.0) or quick_yaw != 0.0:
+		lesson_flags["checked"] = true
+		if head_yaw > deg_to_rad(30.0) or quick_yaw > 0.0:
+			lesson_flags["checked_left"] = true
+		if head_yaw < deg_to_rad(-30.0) or quick_yaw < 0.0:
+			lesson_flags["checked_right"] = true
+	# Start/reverse safety check: first movement without a prior check.
+	if absf(model.speed) > 0.5 and not lesson_flags.has("moved"):
+		lesson_flags["moved"] = true
+		if (def.get("check_start", false) or def.get("check_reverse", false)) \
+				and not lesson_flags.get("checked", false):
+			lesson_engine.deduct("safety_check", "発進・後退前の確認なし", "start_check")
+	# Speed limit (sustained 1 s, once per 10 s window).
+	if kmh > float(def["speed_limit_kmh"]) + 3.0:
+		lesson_flags["speed_t"] = float(lesson_flags.get("speed_t", 0.0)) + delta
+		if float(lesson_flags["speed_t"]) > 1.0:
+			lesson_engine.deduct("speed", "%.0fkm/h（目安%.0f）" % [kmh, float(def["speed_limit_kmh"])],
+				"speed_" + str(int(lesson_engine.elapsed_s / 10.0)))
+			lesson_flags["speed_t"] = 0.0
+	else:
+		lesson_flags["speed_t"] = 0.0
+	# Off-course (derail small): >0.6 m outside roads/bays for 1 s.
+	if course_map.offroad_distance(pos2) > 0.6:
+		lesson_flags["off_t"] = float(lesson_flags.get("off_t", 0.0)) + delta
+		if float(lesson_flags["off_t"]) > 1.0:
+			lesson_engine.deduct("off_course", "コース外を走行",
+				"off_" + str(int(lesson_engine.elapsed_s / 10.0)))
+			lesson_flags["off_t"] = 0.0
+	else:
+		lesson_flags["off_t"] = 0.0
+	# Turn lessons: indicator + check + signal, judged at the stop line.
+	if def.has("turn") and not lesson_flags.has("turn_judged") \
+			and model.position.z < float(def["signal_z"]) + 12.0:
+		# Indicator should already be on 30 m before; judge at 12 m out.
+		if indicator != int(def["turn"]):
+			lesson_engine.deduct("indicator", "右左折の合図なし／遅い", "turn_indicator")
+		lesson_flags["turn_judged"] = true
+	if def.has("signal_z") and not lesson_flags.has("signal_judged") \
+			and model.position.z < float(def["signal_z"]):
+		lesson_flags["signal_judged"] = true
+		if course_map.signal_state("NS", course_map.map_time, 0.0) == "red":
+			lesson_engine.deduct("signal", "赤信号で停止線を越えた", "signal")
+		var need_left: bool = int(def.get("turn", 0)) == 1
+		if need_left and not lesson_flags.get("checked_left", false):
+			lesson_engine.deduct("safety_check", "左折前の左後方（巻き込み）確認なし", "turn_check")
+		if not need_left and def.has("turn") and not lesson_flags.get("checked_right", false):
+			lesson_engine.deduct("safety_check", "右折前の右後方確認なし", "turn_check")
+	if def.get("crosswalk", false) and not lesson_flags.has("crosswalk_judged") \
+			and model.position.x > -72.0:
+		lesson_flags["crosswalk_judged"] = true
+		if kmh > 15.0:
+			lesson_engine.deduct("crosswalk", "横断歩道を%.0fkm/hで通過" % kmh, "crosswalk")
+	# Goal.
+	var goal: Dictionary = def["goal"]
+	var dist: float = pos2.distance_to(goal["pos"])
+	match String(goal["kind"]):
+		"reach":
+			if dist < float(goal["radius"]):
+				_finish_lesson()
+		"stop_near", "park":
+			if dist < float(goal["radius"]) and absf(model.speed) < 0.05 \
+					and lesson_flags.has("moved"):
+				lesson_flags["stop_t"] = float(lesson_flags.get("stop_t", 0.0)) + delta
+				if float(lesson_flags["stop_t"]) > 1.0:
+					_finish_lesson()
+			else:
+				lesson_flags["stop_t"] = 0.0
+	_update_lesson_ui()
+
+# Scripted lesson completion (--lesson-test): drives each lesson with the
+# same digital inputs via the waypoint follower (reverse lessons use a
+# reverse follower), asserting every lesson finishes and scores.
+func _lesson_test_waypoints(id: int) -> Array:
+	match id:
+		1: return [{"p": Vector2(-81.75, 12), "v": 12.0, "stop": 1.2, "stop_r": 1.2}]
+		2: return [{"p": Vector2(-30.3, -8), "v": 6.0}, {"p": Vector2(-30, -15), "v": 5.0, "tight": true}, {"p": Vector2(-30, -20), "v": 5.0, "tight": true},
+			{"p": Vector2(-30, -30), "v": 6.0}]
+		3: return [{"p": Vector2(9.2, 11), "v": 8.0, "stop": 1.2, "stop_r": 1.2}]
+		6: return [{"p": Vector2(9, 10), "v": 10.0}, {"p": Vector2(9, -20), "v": 10.0},
+			{"p": Vector2(9, -42), "v": 8.0}]
+		7: return [{"p": Vector2(-81.75, 12), "v": 12.0}, {"p": Vector2(-82.2, 5), "v": 6.0},
+			{"p": Vector2(-84, 1.5), "v": 4.5}, {"p": Vector2(-87, -0.8), "v": 4.5}, {"p": Vector2(-92, -1.75), "v": 6.0},
+			{"p": Vector2(-102, -1.75), "v": 9.0}]
+		8: return [{"p": Vector2(-81.75, 12), "v": 12.0}, {"p": Vector2(-81, 4), "v": 6.0},
+			{"p": Vector2(-80, 0.5), "v": 4.5}, {"p": Vector2(-77, 0.2), "v": 4.5}, {"p": Vector2(-72, 1.5), "v": 5.0},
+			{"p": Vector2(-58, 1.75), "v": 9.0}]
+	return []
+
+func _lesson_test_step(delta: float) -> void:
+	# Called once per rendered frame; run fixed 60 Hz substeps like drive-test.
+	for i in range(16):
+		_lesson_test_substep(1.0 / 60.0)
+		if not lesson_test:
+			break
+
+func _lesson_test_substep(dt: float) -> void:
+	lesson_test_time += dt
+	_update_lesson(dt)
+	var id: int = int(lesson_engine.lesson["id"])
+	# Scripted driver does the checks/indicator a good student would.
+	if lesson_test_time < 0.5:
+		head_yaw = deg_to_rad(60.0) if id != 8 else deg_to_rad(-60.0)
+	elif lesson_test_time < 1.0:
+		head_yaw = deg_to_rad(-60.0) if id != 7 else deg_to_rad(60.0)
+	else:
+		head_yaw = 0.0
+	if id == 7: indicator = 1
+	if id == 8: indicator = -1
+	if id in [7, 8]:
+		course_map.map_time = 5.0  # NS green
+	var inp: Dictionary = {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+	if id in [4, 5]:
+		inp = _lesson_reverse_inputs(dt, id)
+	else:
+		if model.gear() != "D":
+			inp["brake"] = 1.0
+			if lesson_test_time > 1.0:
+				model.brake_pedal = 1.0
+				model.request_shift(1)
+		else:
+			inp = _follow_waypoints(_lesson_test_waypoints(id), dt)
+	model.parking_brake = false
+	_step_model(dt, float(inp["throttle"]), float(inp["brake"]), float(inp["steer"]))
+	course_map.update_map(dt)
+	if lesson_engine.finished or lesson_test_time > 120.0:
+		lesson_test_results.append({"id": id, "finished": lesson_engine.finished,
+			"score": lesson_engine.score(), "events": lesson_engine.events.size(),
+			"assists": lesson_engine.assists_used.duplicate()})
+		print("LESSON-TEST ", id, " finished=", lesson_engine.finished,
+			" score=", lesson_engine.score(), " t=", snappedf(lesson_test_time, 0.1))
+		if id >= 8 or lesson_test_single:
+			var all_ok: bool = lesson_test_single or lesson_test_results.size() == 8
+			for r in lesson_test_results:
+				all_ok = all_ok and bool(r["finished"])
+			print("LESSON-TEST ", "PASS" if all_ok else "FAIL", " ", lesson_test_results)
+			lesson_test = false
+			get_tree().quit(0 if all_ok else 1)
+		else:
+			drive_wp_index = 0
+			lesson_test_stage = 0
+			lesson_test_time = 0.0
+			_start_lesson(id + 1)
+
+func _lesson_reverse_inputs(dt: float, id: int) -> Dictionary:
+	# Stage 0: drive forward past the bay. Stage 1+: reverse through
+	# intermediate rear-axle targets into the bay.
+	var forward_wp: Array = [{"p": Vector2(90, 27), "v": 6.0, "stop": 0.8, "stop_r": 1.0}] if id == 4 \
+		else [{"p": Vector2(-65, 36.8), "v": 6.0, "stop": 0.8, "stop_r": 1.0}]
+	if lesson_test_stage == 0:
+		if model.gear() != "D":
+			if lesson_test_time > 1.0:
+				model.brake_pedal = 1.0
+				model.request_shift(1)
+			return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+		var r: Dictionary = _follow_waypoints(forward_wp, dt)
+		if r["done"]:
+			lesson_test_stage = 1
+			drive_wp_index = 0
+			return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+		return r
+	if model.gear() != "R":
+		model.brake_pedal = 1.0
+		model.request_shift(-1)
+		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+	# Open-loop reverse manoeuvre by heading thresholds (full-lock arc,
+	# then straighten), like a taught parking procedure.
+	var h_deg: float = rad_to_deg(model.heading)
+	var delta_des: float = 0.0
+	var done_rev: bool = false
+	if id == 4:
+		if lesson_test_stage == 1:
+			delta_des = -0.67
+			if h_deg > 252.0:
+				lesson_test_stage = 2
+		else:
+			delta_des = 0.0
+			done_rev = model.position.x <= 85.4
+	else:
+		if lesson_test_stage == 1:
+			delta_des = 0.67
+			if h_deg < 35.0:
+				lesson_test_stage = 2
+		elif lesson_test_stage == 2:
+			delta_des = -0.67
+			if h_deg > 88.0:
+				lesson_test_stage = 3
+		else:
+			delta_des = 0.0
+			done_rev = model.position.x >= -59.0
+	var goal_pos: Vector2 = lesson_engine.lesson["goal"]["pos"]
+	if done_rev or Vector2(model.position.x, model.position.z).distance_to(goal_pos) < 1.1:
+		return {"throttle": 0.0, "brake": 1.0, "steer": 0.0}
+	var steer: float = clampf((delta_des - model.steering_angle) * 4.0 - model.steering_velocity * 0.25, -1.0, 1.0)
+	var throttle: float = 0.6 if model.speed > -0.7 else 0.0
+	return {"throttle": throttle, "brake": 0.0, "steer": steer}
 
 # ---------------------------------------------------------------- scripted drive-through
 
@@ -2732,5 +3110,24 @@ func _run_self_test() -> bool:
 	time_of_day = saved_t
 	weather = saved_w
 	_apply_time_weather()
+	# M5: every deduction item fires once and lands in the review list;
+	# assist use is recorded; retry resets score/events.
+	var le: RefCounted = LessonsScript.new()
+	le.start(LessonsScript.definitions()[0])
+	for key in LessonsScript.DEDUCTIONS.keys():
+		if not le.deduct(key, "self-test"):
+			ok = false
+			print("FAIL: deduction did not fire ", key)
+	le.note_assist("四隅マーカー")
+	var review: String = le.review_text()
+	print("M5 deductions=", le.events.size(), " score=", le.score(), " assists=", le.assists_used)
+	if le.events.size() != LessonsScript.DEDUCTIONS.size() or not review.contains("四隅マーカー") \
+			or not review.contains("接触") or LessonsScript.definitions().size() != 8:
+		ok = false
+		print("FAIL: M5 deduction catalogue / review")
+	le.start(LessonsScript.definitions()[0])
+	if le.score() != 100 or not le.events.is_empty() or not le.assists_used.is_empty():
+		ok = false
+		print("FAIL: M5 retry reset")
 	print("SELF-TEST ", "PASS" if ok else "FAIL")
 	return ok
